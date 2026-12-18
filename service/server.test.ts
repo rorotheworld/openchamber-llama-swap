@@ -1,6 +1,7 @@
 import { expect, test } from 'bun:test';
 import type { AddressInfo } from 'node:net';
-import { createServer, requestPathname } from './server';
+import type { IncomingMessage, ServerResponse } from 'node:http';
+import { createRequestHandler, createServer, requestPathname } from './server';
 import type { Snapshot } from '../shared/snapshot';
 
 const snapshot: Snapshot = {
@@ -35,4 +36,25 @@ test('requestPathname returns null for malformed targets', () => {
   expect(requestPathname('/health')).toBe('/health');
   expect(requestPathname('//[')).toBeNull();
   expect(requestPathname(undefined)).toBe('/');
+});
+
+test('request handler returns 404 for malformed authenticated target', () => {
+  const handler = createRequestHandler({ getSnapshot: () => snapshot }, 'secret');
+  const run = (headers: Record<string, string>, url: string) => {
+    let status = 0;
+    let body = '';
+    const req = { url, method: 'GET', headers } as unknown as IncomingMessage;
+    const res = {
+      writeHead(nextStatus: number) { status = nextStatus; },
+      end(chunk?: unknown) { if (chunk !== undefined) body += String(chunk); },
+    } as unknown as ServerResponse;
+    handler(req, res);
+    return { status, body };
+  };
+
+  expect(run({}, '//[')).toEqual({ status: 401, body: '{}' });
+  expect(run({ authorization: 'Bearer secret' }, '//[')).toEqual({
+    status: 404,
+    body: '{"error":"not found"}',
+  });
 });

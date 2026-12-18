@@ -10,9 +10,12 @@ export function requestPathname(url: string | undefined): string | null {
   }
 }
 
-// Small loopback HTTP API the OpenChamber host proxies panel requests to.
-export function createServer(monitor: { getSnapshot(): Snapshot }, token: string): http.Server {
-  return http.createServer((req, res) => {
+// Request listener shared by createServer and direct handler tests.
+export function createRequestHandler(
+  monitor: { getSnapshot(): Snapshot },
+  token: string,
+): http.RequestListener {
+  return (req, res) => {
     const sendJson = (status: number, body: unknown): void => {
       res.writeHead(status, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify(body));
@@ -39,5 +42,10 @@ export function createServer(monitor: { getSnapshot(): Snapshot }, token: string
     }
 
     sendJson(404, { error: 'not found' });
-  });
+  };
+}
+
+// Small loopback HTTP API the OpenChamber host proxies panel requests to.
+export function createServer(monitor: { getSnapshot(): Snapshot }, token: string): http.Server {
+  return http.createServer(createRequestHandler(monitor, token));
 }
