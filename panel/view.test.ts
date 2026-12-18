@@ -1,5 +1,8 @@
 import { expect, test } from 'bun:test';
+import type { Snapshot } from '../shared/snapshot';
 import {
+  planInitialError,
+  planInitialResponse,
   showDashboardView,
   showLoadingView,
   showUnavailableView,
@@ -50,4 +53,30 @@ test('stale snapshots are ignored by polledAt', () => {
   expect(shouldApplySnapshot(100, 100)).toBe(true);
   expect(shouldApplySnapshot(100, 101)).toBe(true);
   expect(shouldApplySnapshot(100, 99)).toBe(false);
+});
+
+function snapshotAt(polledAt: number): Snapshot {
+  return {
+    ok: true, error: null, polledAt, version: null, running: [],
+    models: { loaded: 0, total: 0 }, waiting: 0, inflight: [],
+    throughput: { source: 'none', decodeTps: null, promptTps: null, processing: null, deferred: null },
+    totals: { input: 0, output: 0, cache: 0 }, sparkline: [], hardware: null, recent: [],
+  };
+}
+
+test('initial response plan renders, errors or ignores older results', () => {
+  const fresh = snapshotAt(100);
+  expect(planInitialResponse(null, 200, JSON.stringify(fresh))).toEqual({ action: 'render', snapshot: fresh });
+  expect(planInitialResponse(null, 500, '')).toEqual({ action: 'error' });
+  expect(planInitialResponse(null, 200, 'not json')).toEqual({ action: 'error' });
+  expect(planInitialResponse(100, 500, '')).toEqual({ action: 'ignore' });
+  expect(planInitialResponse(100, 200, 'not json')).toEqual({ action: 'ignore' });
+  expect(planInitialResponse(100, 200, JSON.stringify(snapshotAt(90)))).toEqual({ action: 'ignore' });
+  const newer = snapshotAt(110);
+  expect(planInitialResponse(100, 200, JSON.stringify(newer))).toEqual({ action: 'render', snapshot: newer });
+});
+
+test('initial error plan shows error only when nothing rendered', () => {
+  expect(planInitialError(null)).toEqual({ action: 'error' });
+  expect(planInitialError(100)).toEqual({ action: 'ignore' });
 });

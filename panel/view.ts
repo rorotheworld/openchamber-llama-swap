@@ -1,3 +1,4 @@
+import type { Snapshot } from '../shared/snapshot';
 import { serviceErrorCopy } from './format';
 
 export type VisibilityTarget = { hidden: boolean };
@@ -37,4 +38,37 @@ export function shouldApplySnapshot(
   nextPolledAt: number,
 ): boolean {
   return lastPolledAt === null || nextPolledAt >= lastPolledAt;
+}
+
+export type InitialLoadPlan =
+  | { action: 'ignore' }
+  | { action: 'error' }
+  | { action: 'render'; snapshot: Snapshot };
+
+// Decide what to do with the first GET /snapshot response.
+export function planInitialResponse(
+  lastPolledAt: number | null,
+  status: number,
+  body: string,
+): InitialLoadPlan {
+  if (status !== 200) {
+    return lastPolledAt === null ? { action: 'error' } : { action: 'ignore' };
+  }
+
+  let snapshot: Snapshot;
+  try {
+    snapshot = JSON.parse(body) as Snapshot;
+  } catch {
+    return lastPolledAt === null ? { action: 'error' } : { action: 'ignore' };
+  }
+
+  if (!shouldApplySnapshot(lastPolledAt, snapshot.polledAt)) {
+    return { action: 'ignore' };
+  }
+  return { action: 'render', snapshot };
+}
+
+// Decide what to do when the first GET /snapshot request throws.
+export function planInitialError(lastPolledAt: number | null): InitialLoadPlan {
+  return lastPolledAt === null ? { action: 'error' } : { action: 'ignore' };
 }

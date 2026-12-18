@@ -10,6 +10,8 @@ import {
   sparklinePoints,
 } from './format';
 import {
+  planInitialError,
+  planInitialResponse,
   showDashboardView,
   showLoadingView,
   showUnavailableView,
@@ -324,13 +326,12 @@ function errorCode(error: unknown): string | undefined {
 async function loadInitial(): Promise<void> {
   try {
     const response = await host.serviceRequest({ method: 'GET', path: '/snapshot' });
-    if (response.status !== 200) {
-      if (lastRenderedPolledAt === null) showUnavailable();
-      return;
-    }
-    renderSnapshot(JSON.parse(response.body) as Snapshot);
+    const plan = planInitialResponse(lastRenderedPolledAt, response.status, response.body);
+    if (plan.action === 'render') renderSnapshot(plan.snapshot);
+    else if (plan.action === 'error') showUnavailable();
   } catch (error) {
-    if (lastRenderedPolledAt === null) showUnavailable(errorCode(error));
+    const plan = planInitialError(lastRenderedPolledAt);
+    if (plan.action === 'error') showUnavailable(errorCode(error));
   }
 }
 
