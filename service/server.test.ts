@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test';
 import type { AddressInfo } from 'node:net';
-import { createServer } from './server';
+import { createServer, requestPathname } from './server';
 import type { Snapshot } from '../shared/snapshot';
 
 const snapshot: Snapshot = {
@@ -28,4 +28,11 @@ test('server requires the bearer on health and serves snapshot', async () => {
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
+});
+
+test('requestPathname returns null for malformed targets', () => {
+  expect(requestPathname('/snapshot?x=1')).toBe('/snapshot');
+  expect(requestPathname('/health')).toBe('/health');
+  expect(requestPathname('//[')).toBeNull();
+  expect(requestPathname(undefined)).toBe('/');
 });

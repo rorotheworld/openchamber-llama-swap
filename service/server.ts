@@ -1,6 +1,15 @@
 import http from 'node:http';
 import type { Snapshot } from '../shared/snapshot';
 
+// Parse a request target without letting a malformed one throw in the handler.
+export function requestPathname(url: string | undefined): string | null {
+  try {
+    return new URL(url ?? '/', 'http://127.0.0.1').pathname;
+  } catch {
+    return null;
+  }
+}
+
 // Small loopback HTTP API the OpenChamber host proxies panel requests to.
 export function createServer(monitor: { getSnapshot(): Snapshot }, token: string): http.Server {
   return http.createServer((req, res) => {
@@ -15,7 +24,11 @@ export function createServer(monitor: { getSnapshot(): Snapshot }, token: string
       return;
     }
 
-    const pathname = new URL(req.url ?? '/', 'http://127.0.0.1').pathname;
+    const pathname = requestPathname(req.url);
+    if (pathname === null) {
+      sendJson(404, { error: 'not found' });
+      return;
+    }
     if (req.method === 'GET' && pathname === '/health') {
       sendJson(200, { status: 'ok' });
       return;
