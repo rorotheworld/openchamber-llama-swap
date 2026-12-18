@@ -98,34 +98,64 @@ function toInflightRecord(raw: unknown, nowMs: number): InflightRecord | null {
   };
 }
 
+function sameInflightRecord(a: InflightRecord, b: InflightRecord): boolean {
+  return (
+    a.id === b.id &&
+    a.model === b.model &&
+    a.method === b.method &&
+    a.path === b.path &&
+    a.startedAt === b.startedAt &&
+    a.respBytes === b.respBytes
+  );
+}
+
 // Apply one llama-swap SSE inflight operation to the live request map.
+// Returns true only when the map actually changed.
 export function applyInflightEvent(
   map: Map<string, InflightRecord>,
   payload: unknown,
   nowMs: number,
-): void {
-  if (!isObject(payload)) return;
+): boolean {
+  if (!isObject(payload)) return false;
 
   if (payload.operation === 'snapshot') {
-    map.clear();
+    const next = new Map<string, InflightRecord>();
     if (Array.isArray(payload.requests)) {
       for (const raw of payload.requests) {
         const record = toInflightRecord(raw, nowMs);
-        if (record) map.set(record.id, record);
+        if (record) next.set(record.id, record);
       }
     }
-    return;
+    if (next.size === map.size) {
+      let same = true;
+      for (const [id, record] of next) {
+        const current = map.get(id);
+        if (!current || !sameInflightRecord(current, record)) {
+          same = false;
+          break;
+        }
+      }
+      if (same) return false;
+    }
+    map.clear();
+    for (const [id, record] of next) map.set(id, record);
+    return true;
   }
 
   if (payload.operation === 'upsert') {
     const record = toInflightRecord(payload.request, nowMs);
-    if (record) map.set(record.id, record);
-    return;
+    if (!record) return false;
+    const current = map.get(record.id);
+    if (current && sameInflightRecord(current, record)) return false;
+    map.set(record.id, record);
+    return true;
   }
 
   if (payload.operation === 'remove' && typeof payload.id === 'string') {
-    map.delete(payload.id);
+    return map.delete(payload.id);
   }
+
+  return false;
 }
 
 // Convert the live map into rows for the panel, oldest request first.

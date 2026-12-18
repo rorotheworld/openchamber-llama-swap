@@ -224,11 +224,13 @@ test('SSE frame parsing applies inflight events and ignores other events', () =>
       }),
     })}`,
   ].join('\n');
-  handleSseFrame(frame, map);
+  expect(handleSseFrame(frame, map)).toBe(true);
   expect([...map.keys()]).toEqual(['req-1']);
   expect(map.get('req-1')?.model).toBe('qwen3.5-4b');
-  handleSseFrame('data:{"type":"modelStatus","data":"[]"}', map);
-  handleSseFrame('data:not-json', map);
+  expect(handleSseFrame(frame, map)).toBe(false);
+  expect(handleSseFrame('data:{"type":"modelStatus","data":"[]"}', map)).toBe(false);
+  expect(handleSseFrame('data:{"type":"inflight","data":"{}"}', map)).toBe(false);
+  expect(handleSseFrame('data:not-json', map)).toBe(false);
   expect([...map.keys()]).toEqual(['req-1']);
 });
 
@@ -258,7 +260,7 @@ test('start opens the event stream and stop aborts it', async () => {
 
   const monitor = createMonitor({ baseUrl: base, fetchImpl, pollMs: 1000 });
   monitor.start();
-  await new Promise((resolve) => setTimeout(resolve, 5));
+  await waitFor(() => sseSignal !== undefined);
   expect(sseSignal).toBeDefined();
   monitor.stop();
   expect(sseSignal?.aborted).toBe(true);
@@ -397,7 +399,7 @@ test('unreachable refresh clears stale inflight rows', async () => {
     monitor.start();
     await waitFor(() => monitor.getSnapshot().ok && sseController !== undefined);
     sseController.enqueue(encoder.encode(inflightFrame('req-1')));
-    await new Promise((resolve) => setTimeout(resolve, 10));
+    await waitFor(() => monitor.getSnapshot().inflight.some((item) => item.id === 'req-1'));
     const healthy = await monitor.refresh(2000);
     expect(healthy.inflight.map((item) => item.id)).toEqual(['req-1']);
     runningFails = true;
@@ -468,8 +470,70 @@ test('applying an SSE inflight event publishes without waiting for a poll tick',
   try {
     monitor.start();
     await waitFor(() => updates.length > 0 && updates[0].ok && sseController !== undefined);
+    sseController.enqueue(encoder.encode('data:{"type":"modelStatus","data":"[]"}\n\n'));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(updates).toHaveLength(1);
     sseController.enqueue(encoder.encode(inflightFrame('req-1')));
-    await waitFor(() => updates.some((snapshot) => snapshot.inflight[0]?.id === 'req-1'));
+    await waitFor(() => updates.length > 1 && updates.some((snapshot) => snapshot.inflight[0]?.id === 'req-1'));
+  } finally {
+    monitor.stop();
+  }
+});
+
+test('SSE inflight during in-flight poll keeps published polledAt monotonic', async () => {
+  const base = 'http://swap.test';
+  const encoder = new TextEncoder();
+  let sseController!: ReadableStreamDefaultController<Uint8Array>;
+  let runningCalls = 0;
+  let releasePoll!: () => void;
+  let notifyPollStarted!: () => void;
+  const pollGate = new Promise<void>((resolve) => { releasePoll = resolve; });
+  const pollStarted = new Promise<void>((resolve) => { notifyPollStarted = resolve; });
+  const updates: Snapshot[] = [];
+  const routes: Record<string, () => Response> = {
+    [`${base}/api/version`]: () => json({ version: 'v284' }),
+    [`${base}/v1/models`]: () => json({ data: [] }),
+    [`${base}/api/metrics/activity?limit=25`]: () => json({ data: [] }),
+    [`${base}/api/performance`]: () => json({ series: [] }),
+  };
+  const fetchImpl = (async (input: RequestInfo | URL) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    if (url === `${base}/api/events`) {
+      return new Response(new ReadableStream({
+        start(controller) { sseController = controller; },
+      }), { status: 200, headers: { 'content-type': 'text/event-stream' } });
+    }
+    if (url === `${base}/running`) {
+      runningCalls += 1;
+      if (runningCalls === 1) return json({ running: [] });
+      notifyPollStarted();
+      await pollGate;
+      return json({ running: [] });
+    }
+    const make = routes[url];
+    if (!make) throw new Error(`unexpected url ${url}`);
+    return make();
+  }) as typeof fetch;
+
+  const monitor = createMonitor({
+    baseUrl: base,
+    fetchImpl,
+    pollMs: 60_000,
+    onUpdate: (snapshot) => updates.push(snapshot),
+  });
+  try {
+    monitor.start();
+    await waitFor(() => updates.length > 0 && updates[0].ok && sseController !== undefined);
+    const slowPoll = monitor.refresh(5000);
+    await pollStarted;
+    sseController.enqueue(encoder.encode(inflightFrame('req-2')));
+    await waitFor(() => updates.some((snapshot) => snapshot.inflight[0]?.id === 'req-2'));
+    const sseUpdate = updates.find((snapshot) => snapshot.inflight[0]?.id === 'req-2');
+    expect(sseUpdate).toBeDefined();
+    releasePoll();
+    await slowPoll;
+    expect(monitor.getSnapshot().polledAt).toBeGreaterThanOrEqual(sseUpdate?.polledAt ?? 0);
+    expect(updates.at(-1)?.polledAt).toBeGreaterThanOrEqual(sseUpdate?.polledAt ?? 0);
   } finally {
     monitor.stop();
   }

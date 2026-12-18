@@ -35,15 +35,24 @@ test('negative and missing token values become zero counts and null rates', () =
 
 test('applyInflightEvent handles snapshot, upsert and remove', () => {
   const map = new Map<string, InflightRecord>();
-  applyInflightEvent(map, { operation: 'snapshot', requests: [
+  const snapshot = { operation: 'snapshot', requests: [
     { id: '1', timestamp: '2026-12-18T09:00:00Z', model: 'a', req_path: '/v1/chat', method: 'POST', resp_bytes: 10 },
-  ] }, Date.parse('2026-12-18T09:00:02Z'));
-  expect([...map.keys()]).toEqual(['1']);
-  applyInflightEvent(map, { operation: 'upsert', request: {
+  ] };
+  const upsert = { operation: 'upsert', request: {
     id: '2', timestamp: '2026-12-18T09:00:01Z', model: 'b', req_path: '/v1/chat', method: 'POST', resp_bytes: 20,
-  } }, Date.parse('2026-12-18T09:00:03Z'));
+  } };
+  const now = Date.parse('2026-12-18T09:00:04Z');
+  expect(applyInflightEvent(map, snapshot, now)).toBe(true);
+  expect([...map.keys()]).toEqual(['1']);
+  expect(applyInflightEvent(map, snapshot, now)).toBe(false);
+  expect(applyInflightEvent(map, upsert, now)).toBe(true);
   expect(map.get('2')?.model).toBe('b');
-  applyInflightEvent(map, { operation: 'remove', id: '1' }, Date.parse('2026-12-18T09:00:04Z'));
+  expect(applyInflightEvent(map, upsert, now)).toBe(false);
+  expect(applyInflightEvent(map, { operation: 'remove', id: 'missing' }, now)).toBe(false);
+  expect(applyInflightEvent(map, { operation: 'remove', id: '1' }, now)).toBe(true);
+  expect(applyInflightEvent(map, { operation: 'remove', id: '1' }, now)).toBe(false);
+  expect(applyInflightEvent(map, { operation: 'unknown' }, now)).toBe(false);
+  expect(applyInflightEvent(map, null, now)).toBe(false);
   expect([...map.keys()]).toEqual(['2']);
 });
 

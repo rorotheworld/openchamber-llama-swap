@@ -118,8 +118,7 @@ export function handleSseFrame(frame: string, inflightMap: Map<string, InflightR
   } catch {
     return false;
   }
-  applyInflightEvent(inflightMap, inner, Date.now());
-  return true;
+  return applyInflightEvent(inflightMap, inner, Date.now());
 }
 
 export function createMonitor(options: MonitorOptions): Monitor {
@@ -131,6 +130,7 @@ export function createMonitor(options: MonitorOptions): Monitor {
   const inflightMap = new Map<string, InflightRecord>();
   let latest = emptySnapshot(Date.now());
   let lastEmitted = '';
+  let lastPublishedPolledAt = 0;
   let cachedHardware: Snapshot['hardware'] = null;
   let cachedWaiting = 0;
   let lastHardwareAt: number | null = null;
@@ -168,13 +168,18 @@ export function createMonitor(options: MonitorOptions): Monitor {
 
   function publish(snapshot: Snapshot): void {
     if (stopped) return;
-    latest = snapshot;
-    const serialized = JSON.stringify(snapshot);
+    // Polls and SSE both publish; keep polledAt monotonic so the panel ordering
+    // guard never drops a fresh poll that finishes after an SSE event.
+    const polledAt = Math.max(snapshot.polledAt, lastPublishedPolledAt);
+    const next = polledAt === snapshot.polledAt ? snapshot : { ...snapshot, polledAt };
+    lastPublishedPolledAt = polledAt;
+    latest = next;
+    const serialized = JSON.stringify(next);
     if (serialized === lastEmitted) return;
     lastEmitted = serialized;
     if (!options.onUpdate) return;
     try {
-      options.onUpdate(snapshot);
+      options.onUpdate(next);
     } catch {
       // A listener failure must not break monitoring for later refreshes.
     }
