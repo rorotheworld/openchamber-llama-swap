@@ -1,0 +1,365 @@
+import type {
+  InflightRecord,
+  PerformanceSummary,
+  RunningModel,
+  Snapshot,
+  Throughput,
+} from '../shared/snapshot';
+import {
+  applyInflightEvent,
+  combineMetrics,
+  parseUpstreamMetrics,
+  reducePerformance,
+  summarizeActivity,
+  toInflightViews,
+} from './derive';
+
+export type MonitorOptions = {
+  baseUrl: string;
+  fetchImpl?: typeof fetch;
+  pollMs?: number;
+  hardwareMs?: number;
+  onUpdate?: (snapshot: Snapshot) => void;
+};
+
+export type Monitor = {
+  start(): void;
+  stop(): void;
+  refresh(now?: number): Promise<Snapshot>;
+  getSnapshot(): Snapshot;
+};
+
+type Result<T> = { ok: true; value: T } | { ok: false };
+
+function isObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null;
+}
+
+function asString(value: unknown): string {
+  return typeof value === 'string' ? value : '';
+}
+
+function trimBaseUrl(baseUrl: string): string {
+  return baseUrl.replace(/\/+$/, '');
+}
+
+function noneThroughput(): Throughput {
+  return { source: 'none', decodeTps: null, promptTps: null, processing: null, deferred: null };
+}
+
+function emptySnapshot(now: number): Snapshot {
+  return {
+    ok: false,
+    error: 'Waiting for llama-swap',
+    polledAt: now,
+    version: null,
+    running: [],
+    models: { loaded: 0, total: 0 },
+    waiting: 0,
+    inflight: [],
+    throughput: noneThroughput(),
+    totals: { input: 0, output: 0, cache: 0 },
+    sparkline: [],
+    hardware: null,
+    recent: [],
+  };
+}
+
+function settle<T>(promise: Promise<T>): Promise<Result<T>> {
+  return promise.then(
+    (value) => ({ ok: true as const, value }),
+    () => ({ ok: false as const }),
+  );
+}
+
+function parseRunning(value: unknown): RunningModel[] {
+  if (!isObject(value) || !Array.isArray(value.running)) return [];
+  return value.running.map((raw): RunningModel => {
+    const item = isObject(raw) ? raw : {};
+    const ttl = typeof item.ttl === 'number' && Number.isFinite(item.ttl) ? item.ttl : null;
+    return {
+      model: asString(item.model),
+      state: asString(item.state),
+      proxy: asString(item.proxy),
+      ttl,
+    };
+  });
+}
+
+function countModels(value: unknown): { loaded: number; total: number } | null {
+  if (!isObject(value) || !Array.isArray(value.data)) return null;
+  let loaded = 0;
+  for (const raw of value.data) {
+    if (!isObject(raw) || !isObject(raw.status)) continue;
+    if (raw.status.value === 'loaded') loaded += 1;
+  }
+  return { loaded, total: value.data.length };
+}
+
+// Parse one SSE frame and apply inflight operations if this frame is one.
+function handleSseFrame(frame: string, inflightMap: Map<string, InflightRecord>): void {
+  const dataLines = frame
+    .split(/\r?\n/)
+    .filter((line) => line.startsWith('data:'))
+    .map((line) => line.slice(5).trimStart());
+  if (dataLines.length === 0) return;
+
+  let outer: unknown;
+  try {
+    outer = JSON.parse(dataLines.join('\n'));
+  } catch {
+    return;
+  }
+  if (!isObject(outer) || outer.type !== 'inflight' || typeof outer.data !== 'string') return;
+
+  let inner: unknown;
+  try {
+    inner = JSON.parse(outer.data);
+  } catch {
+    return;
+  }
+  applyInflightEvent(inflightMap, inner, Date.now());
+}
+
+export function createMonitor(options: MonitorOptions): Monitor {
+  const fetchImpl = options.fetchImpl ?? fetch;
+  const baseUrl = trimBaseUrl(options.baseUrl);
+  const pollMs = options.pollMs ?? 2000;
+  const hardwareMs = options.hardwareMs ?? 10_000;
+
+  const inflightMap = new Map<string, InflightRecord>();
+  let latest = emptySnapshot(Date.now());
+  let lastEmitted = '';
+  let cachedHardware: Snapshot['hardware'] = null;
+  let cachedWaiting = 0;
+  let lastHardwareAt: number | null = null;
+
+  let started = false;
+  let stopped = false;
+  let pollTimer: ReturnType<typeof setInterval> | null = null;
+  let eventController: AbortController | null = null;
+  let sleepTimer: ReturnType<typeof setTimeout> | null = null;
+  let sleepDone: (() => void) | null = null;
+
+  async function fetchJson(url: string): Promise<unknown> {
+    const init: RequestInit = {};
+    if (typeof AbortSignal.timeout === 'function') {
+      init.signal = AbortSignal.timeout(3000);
+    }
+    const response = await fetchImpl(url, init);
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    return await response.json();
+  }
+
+  async function fetchMetricsText(proxy: string): Promise<string | null> {
+    const init: RequestInit = {};
+    if (typeof AbortSignal.timeout === 'function') {
+      init.signal = AbortSignal.timeout(3000);
+    }
+    const response = await fetchImpl(`${proxy.replace(/\/+$/, '')}/metrics`, init);
+    if (!response.ok) return null;
+    return await response.text();
+  }
+
+  function publish(snapshot: Snapshot): void {
+    latest = snapshot;
+    const serialized = JSON.stringify(snapshot);
+    if (serialized === lastEmitted) return;
+    lastEmitted = serialized;
+    if (!options.onUpdate) return;
+    try {
+      options.onUpdate(snapshot);
+    } catch {
+      // A listener failure must not break monitoring for later refreshes.
+    }
+  }
+
+  async function refresh(now = Date.now()): Promise<Snapshot> {
+    const shouldFetchHardware =
+      lastHardwareAt === null || now - lastHardwareAt >= hardwareMs;
+
+    const [versionR, runningR, modelsR, activityR, perfR] = await Promise.all([
+      settle(fetchJson(`${baseUrl}/api/version`)),
+      settle(fetchJson(`${baseUrl}/running`)),
+      settle(fetchJson(`${baseUrl}/v1/models`)),
+      settle(fetchJson(`${baseUrl}/api/metrics/activity?limit=25`)),
+      shouldFetchHardware
+        ? settle(fetchJson(`${baseUrl}/api/performance`))
+        : Promise.resolve<Result<unknown>>({ ok: true, value: null }),
+    ]);
+
+    if (shouldFetchHardware) {
+      lastHardwareAt = now;
+      if (perfR.ok) {
+        const summary: PerformanceSummary | null = reducePerformance(perfR.value);
+        if (summary) {
+          cachedHardware = summary.hardware;
+          cachedWaiting = summary.waiting;
+        }
+      }
+    }
+
+    if (!runningR.ok) {
+      const failed: Snapshot = {
+        ok: false,
+        error: 'llama-swap is not reachable',
+        polledAt: now,
+        version: null,
+        running: [],
+        models: { loaded: 0, total: 0 },
+        waiting: 0,
+        inflight: toInflightViews(inflightMap, now),
+        throughput: noneThroughput(),
+        totals: { input: 0, output: 0, cache: 0 },
+        sparkline: [],
+        hardware: cachedHardware,
+        recent: [],
+      };
+      publish(failed);
+      return failed;
+    }
+
+    const running = parseRunning(runningR.value);
+    const modelCount = modelsR.ok ? countModels(modelsR.value) : null;
+    const models = modelCount ?? { loaded: running.length, total: 0 };
+    const activity = summarizeActivity(activityR.ok ? activityR.value : undefined);
+    const version =
+      versionR.ok && isObject(versionR.value) && typeof versionR.value.version === 'string'
+        ? versionR.value.version
+        : null;
+
+    // Fetch each loaded model's llama-server metrics from its proxy URL.
+    const metricResults = await Promise.all(
+      running
+        .filter((item) => /^https?:\/\//i.test(item.proxy))
+        .map(async (item) => {
+          try {
+            const text = await fetchMetricsText(item.proxy);
+            return text === null ? null : parseUpstreamMetrics(text);
+          } catch {
+            return null;
+          }
+        }),
+    );
+    const combined = combineMetrics(metricResults);
+
+    let throughput: Throughput;
+    if (combined) {
+      throughput = {
+        source: 'metrics',
+        decodeTps: combined.decodeTps,
+        promptTps: combined.promptTps,
+        processing: combined.processing,
+        deferred: combined.deferred,
+      };
+    } else if (activity.fallback.decodeTps !== null || activity.fallback.promptTps !== null) {
+      throughput = {
+        source: 'activity',
+        decodeTps: activity.fallback.decodeTps,
+        promptTps: activity.fallback.promptTps,
+        processing: null,
+        deferred: null,
+      };
+    } else {
+      throughput = noneThroughput();
+    }
+
+    const snapshot: Snapshot = {
+      ok: true,
+      error: null,
+      polledAt: now,
+      version,
+      running,
+      models,
+      waiting: cachedWaiting,
+      inflight: toInflightViews(inflightMap, now),
+      throughput,
+      totals: activity.totals,
+      sparkline: activity.sparkline,
+      hardware: cachedHardware,
+      recent: activity.recent,
+    };
+    publish(snapshot);
+    return snapshot;
+  }
+
+  function cancelWait(): void {
+    if (sleepTimer) {
+      clearTimeout(sleepTimer);
+      sleepTimer = null;
+    }
+    if (sleepDone) {
+      const done = sleepDone;
+      sleepDone = null;
+      done();
+    }
+  }
+
+  function wait(ms: number): Promise<void> {
+    return new Promise<void>((resolve) => {
+      sleepDone = resolve;
+      sleepTimer = setTimeout(() => {
+        sleepTimer = null;
+        sleepDone = null;
+        resolve();
+      }, ms);
+    });
+  }
+
+  async function runEventStream(): Promise<void> {
+    while (!stopped) {
+      const controller = new AbortController();
+      eventController = controller;
+      try {
+        const response = await fetchImpl(`${baseUrl}/api/events`, {
+          headers: { Accept: 'text/event-stream' },
+          signal: controller.signal,
+        });
+        if (!response.ok || !response.body) throw new Error(`SSE HTTP ${response.status}`);
+        const reader = response.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = '';
+        while (!stopped) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          const frames = buffer.split(/\r?\n\r?\n/);
+          buffer = frames.pop() ?? '';
+          for (const frame of frames) handleSseFrame(frame, inflightMap);
+        }
+      } catch {
+        // Connection failed or was aborted; retry below unless stopped.
+      }
+      if (eventController === controller) eventController = null;
+      if (stopped) break;
+      await wait(2000);
+    }
+  }
+
+  return {
+    start(): void {
+      if (started) return;
+      started = true;
+      stopped = false;
+      void refresh().catch(() => {});
+      pollTimer = setInterval(() => {
+        void refresh().catch(() => {});
+      }, pollMs);
+      void runEventStream();
+    },
+    stop(): void {
+      stopped = true;
+      if (pollTimer) {
+        clearInterval(pollTimer);
+        pollTimer = null;
+      }
+      cancelWait();
+      eventController?.abort();
+      eventController = null;
+    },
+    refresh,
+    getSnapshot(): Snapshot {
+      return latest;
+    },
+  };
+}
