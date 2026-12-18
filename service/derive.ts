@@ -2,7 +2,9 @@ import type {
   ActivitySummary,
   InflightRecord,
   InflightView,
+  PerformanceSummary,
   RecentRequest,
+  UpstreamMetrics,
 } from '../shared/snapshot';
 
 // Small helpers so malformed data from llama-swap never breaks the page.
@@ -138,4 +140,119 @@ export function toInflightViews(map: Map<string, InflightRecord>, nowMs: number)
       elapsedMs: Math.max(0, nowMs - record.startedAt),
       respBytes: record.respBytes,
     }));
+}
+
+// llama-server exposes a small set of Prometheus gauges when started with --metrics.
+export function parseUpstreamMetrics(text: string): UpstreamMetrics | null {
+  const result: UpstreamMetrics = {
+    decodeTps: null,
+    promptTps: null,
+    processing: null,
+    deferred: null,
+  };
+  const linePattern = /^llamacpp:([a-z0-9_]+)(?:\{[^}]*\})?\s+(\S+)\s*$/;
+  let sawLlamacppMetric = false;
+
+  for (const line of text.split(/\r?\n/)) {
+    const match = line.match(linePattern);
+    if (!match) continue;
+    sawLlamacppMetric = true;
+    const name = match[1];
+    const value = Number(match[2]);
+    if (!Number.isFinite(value)) continue;
+
+    if (name === 'predicted_tokens_seconds') result.decodeTps = value;
+    else if (name === 'prompt_tokens_seconds') result.promptTps = value;
+    else if (name === 'requests_processing') result.processing = value;
+    else if (name === 'requests_deferred') result.deferred = value;
+  }
+
+  return sawLlamacppMetric ? result : null;
+}
+
+// Sum the gauges from each co-resident model; null fields stay null when no model reports them.
+export function combineMetrics(values: Array<UpstreamMetrics | null>): UpstreamMetrics | null {
+  const present = values.filter((value): value is UpstreamMetrics => value !== null);
+  if (present.length === 0) return null;
+
+  const sum = (key: keyof UpstreamMetrics): number | null => {
+    let total = 0;
+    let any = false;
+    for (const item of present) {
+      const value = item[key];
+      if (value !== null) {
+        total += value;
+        any = true;
+      }
+    }
+    return any ? total : null;
+  };
+
+  return {
+    decodeTps: sum('decodeTps'),
+    promptTps: sum('promptTps'),
+    processing: sum('processing'),
+    deferred: sum('deferred'),
+  };
+}
+
+type PerfSeries = { device: string; metric: string; v: unknown[] };
+
+// Reduce llama-swap's 60-minute performance series to the newest values.
+export function reducePerformance(payload: unknown): PerformanceSummary | null {
+  if (!isObject(payload) || !Array.isArray(payload.series)) return null;
+
+  const entries: PerfSeries[] = payload.series
+    .filter(isObject)
+    .map((raw) => ({
+      device: asString(raw.device),
+      metric: asString(raw.metric),
+      v: Array.isArray(raw.v) ? raw.v : [],
+    }))
+    .filter((series) => series.metric !== '');
+
+  const latest = (metric: string, device?: string): number | null => {
+    const series = entries.find(
+      (entry) => entry.metric === metric && (device === undefined || entry.device === device),
+    );
+    if (!series || series.v.length === 0) return null;
+    const value = series.v[series.v.length - 1];
+    return typeof value === 'number' && Number.isFinite(value) ? value : null;
+  };
+
+  const cpuValues = entries
+    .filter((entry) => entry.metric === 'cpu.util')
+    .map((entry) => {
+      const value = entry.v[entry.v.length - 1];
+      return typeof value === 'number' && Number.isFinite(value) ? value : null;
+    })
+    .filter((value): value is number => value !== null);
+  const cpuAveragePercent =
+    cpuValues.length > 0 ? cpuValues.reduce((sum, value) => sum + value, 0) / cpuValues.length : null;
+
+  const gpuDevice =
+    entries.find((entry) => entry.metric === 'gpu.util')?.device ??
+    entries.find((entry) => entry.metric.startsWith('gpu.'))?.device ??
+    null;
+  const gpu = gpuDevice
+    ? {
+        utilPercent: latest('gpu.util', gpuDevice),
+        memUsedBytes: latest('gpu.mem.used', gpuDevice),
+        memTotalBytes: latest('gpu.mem.total', gpuDevice),
+        tempC: latest('gpu.temp', gpuDevice),
+        fanPercent: latest('gpu.fan', gpuDevice),
+      }
+    : null;
+
+  const waiting = Array.isArray(payload.waitingForModel) ? payload.waitingForModel.length : 0;
+
+  return {
+    waiting,
+    hardware: {
+      gpu,
+      ramUsedBytes: latest('mem.used', 'system'),
+      ramTotalBytes: latest('mem.total', 'system'),
+      cpuAveragePercent,
+    },
+  };
 }

@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { applyInflightEvent, summarizeActivity, toInflightViews } from './derive';
+import { applyInflightEvent, combineMetrics, parseUpstreamMetrics, reducePerformance, summarizeActivity, toInflightViews } from './derive';
 import type { InflightRecord } from '../shared/snapshot';
 
 test('summarizeActivity maps newest-first records, totals, sparkline and fallback', () => {
@@ -55,4 +55,60 @@ test('toInflightViews computes elapsed from timestamp and sorts by start time', 
   const view = toInflightViews(map, 3500);
   expect(view.map((v) => v.id)).toEqual(['a', 'b']);
   expect(view[0].elapsedMs).toBe(2500);
+});
+
+test('parseUpstreamMetrics reads llama-server gauges and ignores comments', () => {
+  const text = [
+    '# HELP llamacpp:predicted_tokens_seconds Average generation throughput',
+    '# TYPE llamacpp:predicted_tokens_seconds gauge',
+    'llamacpp:predicted_tokens_seconds 41.25',
+    'llamacpp:prompt_tokens_seconds 812.5',
+    'llamacpp:requests_processing 1',
+    'llamacpp:requests_deferred 0',
+    'llamacpp:tokens_predicted_total 999',
+  ].join('\n');
+  expect(parseUpstreamMetrics(text)).toEqual({
+    decodeTps: 41.25, promptTps: 812.5, processing: 1, deferred: 0,
+  });
+  expect(parseUpstreamMetrics('<html>not metrics</html>')).toBeNull();
+  expect(parseUpstreamMetrics('llamacpp:requests_processing 2')).toEqual({
+    decodeTps: null, promptTps: null, processing: 2, deferred: null,
+  });
+});
+
+test('combineMetrics sums co-resident models and ignores nulls', () => {
+  const a = { decodeTps: 10, promptTps: 100, processing: 1, deferred: 0 };
+  const b = { decodeTps: 20, promptTps: 200, processing: 2, deferred: 1 };
+  expect(combineMetrics([a, b])).toEqual({ decodeTps: 30, promptTps: 300, processing: 3, deferred: 1 });
+  expect(combineMetrics([null, null])).toBeNull();
+  expect(combineMetrics([a, null])).toEqual(a);
+});
+
+test('reducePerformance takes latest series values and counts waiting models', () => {
+  const payload = {
+    waitingForModel: [{ model: 'a' }, { model: 'b' }],
+    series: [
+      { device: 'system', metric: 'mem.used', v: [1, 2048] },
+      { device: 'system', metric: 'mem.total', v: [1, 4096] },
+      { device: 'cpu:0', metric: 'cpu.util', v: [10, 20] },
+      { device: 'cpu:1', metric: 'cpu.util', v: [10, 40] },
+      { device: 'pci:0', metric: 'gpu.util', v: [5, 15] },
+      { device: 'pci:0', metric: 'gpu.mem.used', v: [100, 200] },
+      { device: 'pci:0', metric: 'gpu.mem.total', v: [500, 600] },
+      { device: 'pci:0', metric: 'gpu.temp', v: [40, 45] },
+      { device: 'pci:0', metric: 'gpu.fan', v: [20, 25] },
+    ],
+  };
+  expect(reducePerformance(payload)).toEqual({
+    waiting: 2,
+    hardware: {
+      gpu: { utilPercent: 15, memUsedBytes: 200, memTotalBytes: 600, tempC: 45, fanPercent: 25 },
+      ramUsedBytes: 2048, ramTotalBytes: 4096, cpuAveragePercent: 30,
+    },
+  });
+  expect(reducePerformance({ series: [] })).toEqual({
+    waiting: 0,
+    hardware: { gpu: null, ramUsedBytes: null, ramTotalBytes: null, cpuAveragePercent: null },
+  });
+  expect(reducePerformance({})).toBeNull();
 });
