@@ -17,6 +17,7 @@ test('server requires the bearer on health and serves snapshot', async () => {
   const base = `http://127.0.0.1:${port}`;
   try {
     expect((await fetch(`${base}/health`)).status).toBe(401);
+    expect((await fetch(`${base}/snapshot`)).status).toBe(401);
     const health = await fetch(`${base}/health`, { headers: { Authorization: 'Bearer secret' } });
     expect(health.status).toBe(200);
     expect(await health.json()).toEqual({ status: 'ok' });

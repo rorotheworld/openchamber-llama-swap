@@ -1,7 +1,8 @@
 import { connectHost, HostRequestError } from '@openchamber/sdk';
 import { applyHostReady } from '@openchamber/sdk/ui';
 import type { RecentRequest, Snapshot } from '../shared/snapshot';
-import { formatBytes, formatDuration, formatRate, serviceErrorCopy, sparklinePoints } from './format';
+import { formatBytes, formatDuration, formatRate, sparklinePoints } from './format';
+import { showUnavailableView } from './view';
 
 const host = connectHost();
 const root = document.querySelector<HTMLElement>('#root');
@@ -164,9 +165,7 @@ root.append(errorView, dashboard);
 const numberFormat = new Intl.NumberFormat();
 
 function showUnavailable(code?: string): void {
-  dashboard.hidden = true;
-  errorView.hidden = false;
-  errorBody.textContent = serviceErrorCopy(code);
+  showUnavailableView(dashboard, errorView, errorBody, code);
 }
 
 function renderHardware(snapshot: Snapshot): void {

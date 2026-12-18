@@ -1,5 +1,6 @@
 import { expect, test } from 'bun:test';
-import { createMonitor } from './monitor';
+import { createMonitor, handleSseFrame } from './monitor';
+import type { InflightRecord, Snapshot } from '../shared/snapshot';
 
 const json = (value: unknown, status = 200) =>
   new Response(JSON.stringify(value), { status, headers: { 'content-type': 'application/json' } });
@@ -109,4 +110,180 @@ test('refresh reports llama-swap unreachable without throwing', async () => {
   expect(s.error).toContain('not reachable');
   expect(s.running).toEqual([]);
   expect(s.throughput.source).toBe('none');
+});
+
+test('concurrent refresh calls share one in-flight refresh', async () => {
+  const base = 'http://swap.test';
+  let runningCalls = 0;
+  let releaseRunning!: () => void;
+  const gate = new Promise<void>((resolve) => { releaseRunning = resolve; });
+  const routes: Record<string, () => Response> = {
+    [`${base}/api/version`]: () => json({ version: 'v284' }),
+    [`${base}/v1/models`]: () => json({ data: [] }),
+    [`${base}/api/metrics/activity?limit=25`]: () => json({ data: [] }),
+    [`${base}/api/performance`]: () => json({ series: [] }),
+  };
+  const fetchImpl = (async (input: RequestInfo | URL) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    if (url === `${base}/running`) {
+      runningCalls += 1;
+      await gate;
+      return json({ running: [] });
+    }
+    const make = routes[url];
+    if (!make) throw new Error(`unexpected url ${url}`);
+    return make();
+  }) as typeof fetch;
+
+  const monitor = createMonitor({ baseUrl: base, fetchImpl });
+  const first = monitor.refresh(1000);
+  const second = monitor.refresh(2000);
+  expect(runningCalls).toBe(1);
+  releaseRunning();
+  const [one, two] = await Promise.all([first, second]);
+  expect(one).toBe(two);
+  expect(one.ok).toBe(true);
+  expect(runningCalls).toBe(1);
+});
+
+test('stop aborts the in-flight refresh and suppresses updates', async () => {
+  const base = 'http://swap.test';
+  let releaseRunning!: () => void;
+  const gate = new Promise<void>((resolve) => { releaseRunning = resolve; });
+  const signals: Array<AbortSignal | undefined> = [];
+  const updates: Snapshot[] = [];
+  const routes: Record<string, () => Response> = {
+    [`${base}/api/version`]: () => json({ version: 'v284' }),
+    [`${base}/v1/models`]: () => json({ data: [] }),
+    [`${base}/api/metrics/activity?limit=25`]: () => json({ data: [] }),
+    [`${base}/api/performance`]: () => json({ series: [] }),
+  };
+  const fetchImpl = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    signals.push(init?.signal ?? undefined);
+    if (url === `${base}/running`) {
+      await gate;
+      return json({ running: [] });
+    }
+    const make = routes[url];
+    if (!make) throw new Error(`unexpected url ${url}`);
+    return make();
+  }) as typeof fetch;
+
+  const monitor = createMonitor({ baseUrl: base, fetchImpl, onUpdate: (s) => updates.push(s) });
+  const pending = monitor.refresh(1000);
+  await Promise.resolve();
+  monitor.stop();
+  expect(signals.some((signal) => signal?.aborted === true)).toBe(true);
+  releaseRunning();
+  await pending;
+  expect(updates).toHaveLength(0);
+});
+
+test('SSE frame parsing applies inflight events and ignores other events', () => {
+  const map = new Map<string, InflightRecord>();
+  const frame = [
+    'event:message',
+    `data:${JSON.stringify({
+      type: 'inflight',
+      data: JSON.stringify({
+        operation: 'snapshot',
+        requests: [{
+          id: 'req-1',
+          timestamp: '2026-12-18T09:00:00Z',
+          model: 'qwen3.5-4b',
+          req_path: '/v1/chat/completions',
+          method: 'POST',
+          resp_bytes: 12,
+        }],
+      }),
+    })}`,
+  ].join('\n');
+  handleSseFrame(frame, map);
+  expect([...map.keys()]).toEqual(['req-1']);
+  expect(map.get('req-1')?.model).toBe('qwen3.5-4b');
+  handleSseFrame('data:{"type":"modelStatus","data":"[]"}', map);
+  handleSseFrame('data:not-json', map);
+  expect([...map.keys()]).toEqual(['req-1']);
+});
+
+test('start opens the event stream and stop aborts it', async () => {
+  const base = 'http://swap.test';
+  let sseSignal: AbortSignal | undefined;
+  const routes: Record<string, () => Response> = {
+    [`${base}/api/version`]: () => json({ version: 'v284' }),
+    [`${base}/running`]: () => json({ running: [] }),
+    [`${base}/v1/models`]: () => json({ data: [] }),
+    [`${base}/api/metrics/activity?limit=25`]: () => json({ data: [] }),
+    [`${base}/api/performance`]: () => json({ series: [] }),
+  };
+  const fetchImpl = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    if (url === `${base}/api/events`) {
+      sseSignal = init?.signal ?? undefined;
+      return new Response(new ReadableStream({ start() {} }), {
+        status: 200,
+        headers: { 'content-type': 'text/event-stream' },
+      });
+    }
+    const make = routes[url];
+    if (!make) throw new Error(`unexpected url ${url}`);
+    return make();
+  }) as typeof fetch;
+
+  const monitor = createMonitor({ baseUrl: base, fetchImpl, pollMs: 1000 });
+  monitor.start();
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  expect(sseSignal).toBeDefined();
+  monitor.stop();
+  expect(sseSignal?.aborted).toBe(true);
+});
+
+test('monitor recovers after llama-swap goes down', async () => {
+  const base = 'http://swap.test';
+  let failing = false;
+  const fetchImpl = (async (input: RequestInfo | URL) => {
+    if (failing) throw new Error('down');
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    if (url === `${base}/api/version`) return json({ version: 'v284' });
+    if (url === `${base}/running`) return json({ running: [] });
+    if (url === `${base}/v1/models`) return json({ data: [] });
+    if (url === `${base}/api/metrics/activity?limit=25`) return json({ data: [] });
+    if (url === `${base}/api/performance`) return json({ series: [] });
+    throw new Error(`unexpected url ${url}`);
+  }) as typeof fetch;
+
+  const monitor = createMonitor({ baseUrl: base, fetchImpl });
+  expect((await monitor.refresh(1000)).ok).toBe(true);
+  failing = true;
+  const down = await monitor.refresh(2000);
+  expect(down.ok).toBe(false);
+  expect(down.error).toContain('not reachable');
+  failing = false;
+  const up = await monitor.refresh(3000);
+  expect(up.ok).toBe(true);
+  expect(up.hardware).not.toBeNull();
+});
+
+test('metrics 501 with empty activity reports no live throughput', async () => {
+  const base = 'http://swap.test';
+  const routes: Record<string, () => Response> = {
+    [`${base}/api/version`]: () => json({ version: 'v284' }),
+    [`${base}/running`]: () => json({ running: [
+      { model: 'qwen3.5-4b', state: 'ready', proxy: 'http://localhost:5805', ttl: 600 },
+    ] }),
+    [`${base}/v1/models`]: () => json({ data: [{ status: { value: 'loaded' } }] }),
+    [`${base}/api/metrics/activity?limit=25`]: () => json({ data: [] }),
+    [`${base}/api/performance`]: () => json({ series: [] }),
+    'http://localhost:5805/metrics': () => text('not enabled', 501),
+  };
+  const fetchImpl = (async (input: RequestInfo | URL) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    const make = routes[url];
+    if (!make) throw new Error(`unexpected url ${url}`);
+    return make();
+  }) as typeof fetch;
+
+  const s = await createMonitor({ baseUrl: base, fetchImpl }).refresh(10_000);
+  expect(s.throughput).toEqual({ source: 'none', decodeTps: null, promptTps: null, processing: null, deferred: null });
 });

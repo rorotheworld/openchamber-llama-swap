@@ -524,29 +524,36 @@ function createMonitor(options) {
   let stopped = false;
   let pollTimer = null;
   let eventController = null;
+  let refreshController = null;
+  let refreshInFlight = null;
+  let refreshGeneration = 0;
   let sleepTimer = null;
   let sleepDone = null;
-  async function fetchJson(url) {
-    const init = {};
-    if (typeof AbortSignal.timeout === "function") {
-      init.signal = AbortSignal.timeout(3000);
-    }
+  function requestSignal(stopSignal) {
+    if (typeof AbortSignal.timeout !== "function")
+      return stopSignal;
+    const timeout = AbortSignal.timeout(3000);
+    if (typeof AbortSignal.any === "function")
+      return AbortSignal.any([stopSignal, timeout]);
+    return timeout;
+  }
+  async function fetchJson(url, stopSignal) {
+    const init = { signal: requestSignal(stopSignal) };
     const response = await fetchImpl(url, init);
     if (!response.ok)
       throw new Error(`HTTP ${response.status}`);
     return await response.json();
   }
-  async function fetchMetricsText(proxy) {
-    const init = {};
-    if (typeof AbortSignal.timeout === "function") {
-      init.signal = AbortSignal.timeout(3000);
-    }
+  async function fetchMetricsText(proxy, stopSignal) {
+    const init = { signal: requestSignal(stopSignal) };
     const response = await fetchImpl(`${proxy.replace(/\/+$/, "")}/metrics`, init);
     if (!response.ok)
       return null;
     return await response.text();
   }
   function publish(snapshot) {
+    if (stopped)
+      return;
     latest = snapshot;
     const serialized = JSON.stringify(snapshot);
     if (serialized === lastEmitted)
@@ -558,14 +565,14 @@ function createMonitor(options) {
       options.onUpdate(snapshot);
     } catch {}
   }
-  async function refresh(now = Date.now()) {
+  async function performRefresh(now, stopSignal, generation) {
     const shouldFetchHardware = lastHardwareAt === null || now - lastHardwareAt >= hardwareMs;
     const [versionR, runningR, modelsR, activityR, perfR] = await Promise.all([
-      settle(fetchJson(`${baseUrl}/api/version`)),
-      settle(fetchJson(`${baseUrl}/running`)),
-      settle(fetchJson(`${baseUrl}/v1/models`)),
-      settle(fetchJson(`${baseUrl}/api/metrics/activity?limit=25`)),
-      shouldFetchHardware ? settle(fetchJson(`${baseUrl}/api/performance`)) : Promise.resolve({ ok: true, value: null })
+      settle(fetchJson(`${baseUrl}/api/version`, stopSignal)),
+      settle(fetchJson(`${baseUrl}/running`, stopSignal)),
+      settle(fetchJson(`${baseUrl}/v1/models`, stopSignal)),
+      settle(fetchJson(`${baseUrl}/api/metrics/activity?limit=25`, stopSignal)),
+      shouldFetchHardware ? settle(fetchJson(`${baseUrl}/api/performance`, stopSignal)) : Promise.resolve({ ok: true, value: null })
     ]);
     if (shouldFetchHardware) {
       lastHardwareAt = now;
@@ -593,7 +600,8 @@ function createMonitor(options) {
         hardware: cachedHardware,
         recent: []
       };
-      publish(failed);
+      if (!stopped && generation === refreshGeneration)
+        publish(failed);
       return failed;
     }
     const running = parseRunning(runningR.value);
@@ -603,7 +611,7 @@ function createMonitor(options) {
     const version = versionR.ok && isObject2(versionR.value) && typeof versionR.value.version === "string" ? versionR.value.version : null;
     const metricResults = await Promise.all(running.filter((item) => /^https?:\/\//i.test(item.proxy)).map(async (item) => {
       try {
-        const text = await fetchMetricsText(item.proxy);
+        const text = await fetchMetricsText(item.proxy, stopSignal);
         return text === null ? null : parseUpstreamMetrics(text);
       } catch {
         return null;
@@ -645,8 +653,25 @@ function createMonitor(options) {
       hardware: cachedHardware,
       recent: activity.recent
     };
-    publish(snapshot);
+    if (!stopped && generation === refreshGeneration)
+      publish(snapshot);
     return snapshot;
+  }
+  function refresh(now = Date.now()) {
+    if (refreshInFlight)
+      return refreshInFlight;
+    const controller = new AbortController;
+    const generation = ++refreshGeneration;
+    refreshController = controller;
+    let tracked;
+    tracked = performRefresh(now, controller.signal, generation).finally(() => {
+      if (refreshController === controller)
+        refreshController = null;
+      if (refreshInFlight === tracked)
+        refreshInFlight = null;
+    });
+    refreshInFlight = tracked;
+    return tracked;
   }
   function cancelWait() {
     if (sleepTimer) {
@@ -701,24 +726,35 @@ function createMonitor(options) {
       await wait(2000);
     }
   }
+  function scheduleRefresh() {
+    if (stopped)
+      return;
+    refresh().catch(() => {}).finally(() => {
+      if (stopped)
+        return;
+      pollTimer = setTimeout(scheduleRefresh, pollMs);
+    });
+  }
   return {
     start() {
       if (started)
         return;
       started = true;
       stopped = false;
-      refresh().catch(() => {});
-      pollTimer = setInterval(() => {
-        refresh().catch(() => {});
-      }, pollMs);
+      scheduleRefresh();
       runEventStream();
     },
     stop() {
       stopped = true;
+      started = false;
+      refreshGeneration += 1;
       if (pollTimer) {
-        clearInterval(pollTimer);
+        clearTimeout(pollTimer);
         pollTimer = null;
       }
+      refreshController?.abort();
+      refreshController = null;
+      refreshInFlight = null;
       cancelWait();
       eventController?.abort();
       eventController = null;

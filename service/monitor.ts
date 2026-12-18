@@ -97,7 +97,7 @@ function countModels(value: unknown): { loaded: number; total: number } | null {
 }
 
 // Parse one SSE frame and apply inflight operations if this frame is one.
-function handleSseFrame(frame: string, inflightMap: Map<string, InflightRecord>): void {
+export function handleSseFrame(frame: string, inflightMap: Map<string, InflightRecord>): void {
   const dataLines = frame
     .split(/\r?\n/)
     .filter((line) => line.startsWith('data:'))
@@ -136,32 +136,37 @@ export function createMonitor(options: MonitorOptions): Monitor {
 
   let started = false;
   let stopped = false;
-  let pollTimer: ReturnType<typeof setInterval> | null = null;
+  let pollTimer: ReturnType<typeof setTimeout> | null = null;
   let eventController: AbortController | null = null;
+  let refreshController: AbortController | null = null;
+  let refreshInFlight: Promise<Snapshot> | null = null;
+  let refreshGeneration = 0;
   let sleepTimer: ReturnType<typeof setTimeout> | null = null;
   let sleepDone: (() => void) | null = null;
 
-  async function fetchJson(url: string): Promise<unknown> {
-    const init: RequestInit = {};
-    if (typeof AbortSignal.timeout === 'function') {
-      init.signal = AbortSignal.timeout(3000);
-    }
+  function requestSignal(stopSignal: AbortSignal): AbortSignal {
+    if (typeof AbortSignal.timeout !== 'function') return stopSignal;
+    const timeout = AbortSignal.timeout(3000);
+    if (typeof AbortSignal.any === 'function') return AbortSignal.any([stopSignal, timeout]);
+    return timeout;
+  }
+
+  async function fetchJson(url: string, stopSignal: AbortSignal): Promise<unknown> {
+    const init: RequestInit = { signal: requestSignal(stopSignal) };
     const response = await fetchImpl(url, init);
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
     return await response.json();
   }
 
-  async function fetchMetricsText(proxy: string): Promise<string | null> {
-    const init: RequestInit = {};
-    if (typeof AbortSignal.timeout === 'function') {
-      init.signal = AbortSignal.timeout(3000);
-    }
+  async function fetchMetricsText(proxy: string, stopSignal: AbortSignal): Promise<string | null> {
+    const init: RequestInit = { signal: requestSignal(stopSignal) };
     const response = await fetchImpl(`${proxy.replace(/\/+$/, '')}/metrics`, init);
     if (!response.ok) return null;
     return await response.text();
   }
 
   function publish(snapshot: Snapshot): void {
+    if (stopped) return;
     latest = snapshot;
     const serialized = JSON.stringify(snapshot);
     if (serialized === lastEmitted) return;
@@ -174,17 +179,21 @@ export function createMonitor(options: MonitorOptions): Monitor {
     }
   }
 
-  async function refresh(now = Date.now()): Promise<Snapshot> {
+  async function performRefresh(
+    now: number,
+    stopSignal: AbortSignal,
+    generation: number,
+  ): Promise<Snapshot> {
     const shouldFetchHardware =
       lastHardwareAt === null || now - lastHardwareAt >= hardwareMs;
 
     const [versionR, runningR, modelsR, activityR, perfR] = await Promise.all([
-      settle(fetchJson(`${baseUrl}/api/version`)),
-      settle(fetchJson(`${baseUrl}/running`)),
-      settle(fetchJson(`${baseUrl}/v1/models`)),
-      settle(fetchJson(`${baseUrl}/api/metrics/activity?limit=25`)),
+      settle(fetchJson(`${baseUrl}/api/version`, stopSignal)),
+      settle(fetchJson(`${baseUrl}/running`, stopSignal)),
+      settle(fetchJson(`${baseUrl}/v1/models`, stopSignal)),
+      settle(fetchJson(`${baseUrl}/api/metrics/activity?limit=25`, stopSignal)),
       shouldFetchHardware
-        ? settle(fetchJson(`${baseUrl}/api/performance`))
+        ? settle(fetchJson(`${baseUrl}/api/performance`, stopSignal))
         : Promise.resolve<Result<unknown>>({ ok: true, value: null }),
     ]);
 
@@ -215,7 +224,7 @@ export function createMonitor(options: MonitorOptions): Monitor {
         hardware: cachedHardware,
         recent: [],
       };
-      publish(failed);
+      if (!stopped && generation === refreshGeneration) publish(failed);
       return failed;
     }
 
@@ -234,7 +243,7 @@ export function createMonitor(options: MonitorOptions): Monitor {
         .filter((item) => /^https?:\/\//i.test(item.proxy))
         .map(async (item) => {
           try {
-            const text = await fetchMetricsText(item.proxy);
+            const text = await fetchMetricsText(item.proxy, stopSignal);
             return text === null ? null : parseUpstreamMetrics(text);
           } catch {
             return null;
@@ -279,8 +288,23 @@ export function createMonitor(options: MonitorOptions): Monitor {
       hardware: cachedHardware,
       recent: activity.recent,
     };
-    publish(snapshot);
+    if (!stopped && generation === refreshGeneration) publish(snapshot);
     return snapshot;
+  }
+
+  function refresh(now = Date.now()): Promise<Snapshot> {
+    // Coalesce concurrent calls so a poll tick never stacks another refresh.
+    if (refreshInFlight) return refreshInFlight;
+    const controller = new AbortController();
+    const generation = ++refreshGeneration;
+    refreshController = controller;
+    let tracked!: Promise<Snapshot>;
+    tracked = performRefresh(now, controller.signal, generation).finally(() => {
+      if (refreshController === controller) refreshController = null;
+      if (refreshInFlight === tracked) refreshInFlight = null;
+    });
+    refreshInFlight = tracked;
+    return tracked;
   }
 
   function cancelWait(): void {
@@ -336,23 +360,33 @@ export function createMonitor(options: MonitorOptions): Monitor {
     }
   }
 
+  function scheduleRefresh(): void {
+    if (stopped) return;
+    void refresh().catch(() => {}).finally(() => {
+      if (stopped) return;
+      pollTimer = setTimeout(scheduleRefresh, pollMs);
+    });
+  }
+
   return {
     start(): void {
       if (started) return;
       started = true;
       stopped = false;
-      void refresh().catch(() => {});
-      pollTimer = setInterval(() => {
-        void refresh().catch(() => {});
-      }, pollMs);
+      scheduleRefresh();
       void runEventStream();
     },
     stop(): void {
       stopped = true;
+      started = false;
+      refreshGeneration += 1;
       if (pollTimer) {
-        clearInterval(pollTimer);
+        clearTimeout(pollTimer);
         pollTimer = null;
       }
+      refreshController?.abort();
+      refreshController = null;
+      refreshInFlight = null;
       cancelWait();
       eventController?.abort();
       eventController = null;
