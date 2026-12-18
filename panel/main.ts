@@ -1,0 +1,320 @@
+import { connectHost, HostRequestError } from '@openchamber/sdk';
+import { applyHostReady } from '@openchamber/sdk/ui';
+import type { RecentRequest, Snapshot } from '../shared/snapshot';
+import { formatBytes, formatDuration, formatRate, serviceErrorCopy, sparklinePoints } from './format';
+
+const host = connectHost();
+const root = document.querySelector<HTMLElement>('#root');
+if (!root) throw new Error('Missing #root element');
+
+function el<K extends keyof HTMLElementTagNameMap>(
+  tag: K,
+  className = '',
+  text?: string,
+): HTMLElementTagNameMap[K] {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text !== undefined) node.textContent = text;
+  return node;
+}
+
+type Tile = {
+  root: HTMLDivElement;
+  value: HTMLDivElement;
+  sub: HTMLDivElement | null;
+};
+
+function makeTile(labelText: string, withSub = false): Tile {
+  const tileRoot = el('div', 'tile');
+  const label = el('div', 'tile-label', labelText);
+  const value = el('div', 'tile-value', '-');
+  tileRoot.append(label, value);
+  let sub: HTMLDivElement | null = null;
+  if (withSub) {
+    sub = el('div', 'tile-sub', '');
+    tileRoot.append(sub);
+  }
+  return { root: tileRoot, value, sub };
+}
+
+function formatTime(timestamp: string): string {
+  const date = new Date(timestamp);
+  if (!timestamp || Number.isNaN(date.getTime())) return timestamp || '-';
+  return date.toLocaleTimeString([], {
+    hour12: false,
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+  });
+}
+
+// Error view shown when the local service has not been approved or started.
+const errorView = el('div', 'page');
+errorView.hidden = true;
+const errorCard = el('section', 'card error-card');
+errorCard.append(el('div', 'title', 'Monitor unavailable'));
+const errorBody = el('div', 'empty', '');
+errorCard.append(errorBody);
+errorView.append(errorCard);
+
+// Main dashboard. Every value below is written with textContent, never innerHTML.
+const dashboard = el('div', 'page');
+dashboard.hidden = true;
+
+const errorLine = el('div', 'error-line');
+errorLine.hidden = true;
+dashboard.append(errorLine);
+
+const header = el('div', 'header');
+const titleWrap = el('div', 'title');
+const stateDot = el('span', 'state-dot');
+const titleText = el('span', '', 'llama-swap');
+titleWrap.append(stateDot, titleText);
+const modelsText = el('div', 'summary', 'Models 0/0');
+header.append(titleWrap, modelsText);
+dashboard.append(header);
+
+const runningLine = el('div', 'summary', 'No model loaded');
+dashboard.append(runningLine);
+
+const liveCard = el('section', 'card');
+liveCard.append(el('h2', '', 'Live now'));
+const liveList = el('div', 'live-list');
+const liveEmpty = el('div', 'empty', 'Nothing in flight');
+const waitingLine = el('div', 'summary', '');
+waitingLine.hidden = true;
+liveCard.append(liveList, liveEmpty, waitingLine);
+dashboard.append(liveCard);
+
+const throughputCard = el('section', 'card');
+throughputCard.append(el('h2', '', 'Throughput'));
+const throughputTiles = el('div', 'tiles');
+const decodeTile = makeTile('Decode', true);
+const promptTile = makeTile('Prompt', true);
+const processingTile = makeTile('Processing');
+const deferredTile = makeTile('Deferred');
+throughputTiles.append(
+  decodeTile.root,
+  promptTile.root,
+  processingTile.root,
+  deferredTile.root,
+);
+throughputCard.append(throughputTiles);
+
+const sparkSvg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+sparkSvg.setAttribute('class', 'sparkline');
+sparkSvg.setAttribute('viewBox', '0 0 240 36');
+sparkSvg.setAttribute('preserveAspectRatio', 'none');
+sparkSvg.style.display = 'none';
+const sparkLine = document.createElementNS('http://www.w3.org/2000/svg', 'polyline');
+sparkLine.setAttribute('fill', 'none');
+sparkLine.setAttribute('stroke', 'currentColor');
+sparkLine.setAttribute('stroke-width', '1.5');
+sparkLine.setAttribute('vector-effect', 'non-scaling-stroke');
+sparkLine.setAttribute('points', '');
+sparkSvg.append(sparkLine);
+throughputCard.append(sparkSvg);
+
+const totalsRow = el('div', 'totals');
+const totalInValue = el('span', 'mono', '0');
+const totalOutValue = el('span', 'mono', '0');
+const totalCacheValue = el('span', 'mono', '0');
+const totalIn = el('span');
+totalIn.append('In ', totalInValue);
+const totalOut = el('span');
+totalOut.append('Out ', totalOutValue);
+const totalCache = el('span');
+totalCache.append('Cache ', totalCacheValue);
+totalsRow.append(totalIn, totalOut, totalCache);
+throughputCard.append(totalsRow);
+dashboard.append(throughputCard);
+
+const hardwareCard = el('section', 'card');
+hardwareCard.append(el('h2', '', 'Hardware'));
+const hardwareEmpty = el('div', 'empty', 'Hardware data unavailable');
+const hardwareTiles = el('div', 'tiles');
+const gpuTile = makeTile('GPU');
+const vramTile = makeTile('VRAM');
+const tempTile = makeTile('GPU temp');
+const cpuTile = makeTile('CPU');
+const ramTile = makeTile('RAM');
+hardwareTiles.append(gpuTile.root, vramTile.root, tempTile.root, cpuTile.root, ramTile.root);
+hardwareCard.append(hardwareTiles, hardwareEmpty);
+dashboard.append(hardwareCard);
+
+const recentCard = el('section', 'card');
+recentCard.append(el('h2', '', 'Recent requests'));
+const recentWrap = el('div', 'recent-wrap');
+const recentTable = el('table', 'recent');
+const recentHead = el('thead');
+const headRow = el('tr');
+for (const label of ['Time', 'Model', 'Task', 'Tokens', 'tok/s', 'Duration', 'Status']) {
+  headRow.append(el('th', '', label));
+}
+recentHead.append(headRow);
+const recentBody = el('tbody');
+recentTable.append(recentHead, recentBody);
+recentWrap.append(recentTable);
+const recentEmpty = el('div', 'empty', 'No requests yet');
+recentCard.append(recentWrap, recentEmpty);
+dashboard.append(recentCard);
+
+root.append(errorView, dashboard);
+
+const numberFormat = new Intl.NumberFormat();
+
+function showUnavailable(code?: string): void {
+  dashboard.hidden = true;
+  errorView.hidden = false;
+  errorBody.textContent = serviceErrorCopy(code);
+}
+
+function renderHardware(snapshot: Snapshot): void {
+  const hardware = snapshot.hardware;
+  if (!hardware) {
+    hardwareEmpty.hidden = false;
+    hardwareTiles.hidden = true;
+    return;
+  }
+
+  hardwareEmpty.hidden = true;
+  hardwareTiles.hidden = false;
+
+  const gpu = hardware.gpu;
+  gpuTile.value.textContent =
+    gpu && gpu.utilPercent !== null ? `${gpu.utilPercent.toFixed(1)}%` : '-';
+  vramTile.value.textContent =
+    gpu && gpu.memUsedBytes !== null && gpu.memTotalBytes !== null
+      ? `${formatBytes(gpu.memUsedBytes)} / ${formatBytes(gpu.memTotalBytes)}`
+      : '-';
+  tempTile.value.textContent =
+    gpu && gpu.tempC !== null ? `${Math.round(gpu.tempC)} C` : '-';
+  cpuTile.value.textContent =
+    hardware.cpuAveragePercent !== null ? `${hardware.cpuAveragePercent.toFixed(1)}%` : '-';
+  ramTile.value.textContent =
+    hardware.ramUsedBytes !== null && hardware.ramTotalBytes !== null
+      ? `${formatBytes(hardware.ramUsedBytes)} / ${formatBytes(hardware.ramTotalBytes)}`
+      : '-';
+}
+
+function renderRecent(recent: RecentRequest[]): void {
+  recentBody.replaceChildren();
+  const rows = recent.slice(0, 12);
+  for (const item of rows) {
+    const row = el('tr');
+    const cells = [
+      formatTime(item.timestamp),
+      item.model || '-',
+      item.task || '-',
+      `${item.inputTokens} -> ${item.outputTokens}`,
+      formatRate(item.decodeTps),
+      formatDuration(item.durationMs),
+      item.status ? String(item.status) : '-',
+    ];
+    for (const text of cells) row.append(el('td', '', text));
+    recentBody.append(row);
+  }
+  recentWrap.hidden = rows.length === 0;
+  recentEmpty.hidden = rows.length > 0;
+}
+
+function renderSnapshot(snapshot: Snapshot): void {
+  errorView.hidden = true;
+  dashboard.hidden = false;
+
+  if (snapshot.ok) {
+    stateDot.className = 'state-dot ok';
+    titleText.textContent = snapshot.version ? `llama-swap ${snapshot.version}` : 'llama-swap';
+  } else {
+    stateDot.className = 'state-dot error';
+    titleText.textContent = 'llama-swap unreachable';
+  }
+
+  const message = snapshot.error ?? (snapshot.ok ? '' : 'llama-swap is not reachable');
+  errorLine.hidden = message === '';
+  errorLine.textContent = message;
+
+  modelsText.textContent = `Models ${snapshot.models.loaded}/${snapshot.models.total}`;
+  runningLine.textContent =
+    snapshot.running.length > 0
+      ? `Running: ${snapshot.running
+          .map((item) => (item.state ? `${item.model} (${item.state})` : item.model))
+          .join(', ')}`
+      : 'No model loaded';
+
+  liveList.replaceChildren();
+  for (const item of snapshot.inflight) {
+    const row = el('div', 'live-row');
+    row.append(
+      el('span', 'live-model', item.model || '-'),
+      el('span', 'mono', `${item.method} ${item.path}`.trim()),
+      el('span', 'mono live-meta', formatDuration(item.elapsedMs)),
+      el('span', 'mono live-meta', formatBytes(item.respBytes)),
+    );
+    liveList.append(row);
+  }
+  liveEmpty.hidden = snapshot.inflight.length > 0;
+  waitingLine.hidden = snapshot.waiting <= 0;
+  if (snapshot.waiting > 0) waitingLine.textContent = `${snapshot.waiting} waiting`;
+
+  const sourceLabel =
+    snapshot.throughput.source === 'metrics'
+      ? 'Live'
+      : snapshot.throughput.source === 'activity'
+        ? 'Last request'
+        : 'No data';
+  decodeTile.value.textContent = formatRate(snapshot.throughput.decodeTps);
+  promptTile.value.textContent = formatRate(snapshot.throughput.promptTps);
+  if (decodeTile.sub) decodeTile.sub.textContent = sourceLabel;
+  if (promptTile.sub) promptTile.sub.textContent = sourceLabel;
+  processingTile.value.textContent =
+    snapshot.throughput.processing === null ? '-' : String(snapshot.throughput.processing);
+  deferredTile.value.textContent =
+    snapshot.throughput.deferred === null ? '-' : String(snapshot.throughput.deferred);
+
+  const points = sparklinePoints(snapshot.sparkline, 240, 36);
+  sparkLine.setAttribute('points', points);
+  sparkSvg.style.display = points ? 'block' : 'none';
+
+  totalInValue.textContent = numberFormat.format(snapshot.totals.input);
+  totalOutValue.textContent = numberFormat.format(snapshot.totals.output);
+  totalCacheValue.textContent = numberFormat.format(snapshot.totals.cache);
+
+  renderHardware(snapshot);
+  renderRecent(snapshot.recent);
+}
+
+function errorCode(error: unknown): string | undefined {
+  if (error instanceof HostRequestError) return error.code;
+  if (typeof error === 'object' && error !== null && 'code' in error) {
+    const code = (error as { code?: unknown }).code;
+    if (typeof code === 'string') return code;
+  }
+  return undefined;
+}
+
+async function loadInitial(): Promise<void> {
+  try {
+    const response = await host.serviceRequest({ method: 'GET', path: '/snapshot' });
+    if (response.status !== 200) {
+      showUnavailable();
+      return;
+    }
+    renderSnapshot(JSON.parse(response.body) as Snapshot);
+  } catch (error) {
+    showUnavailable(errorCode(error));
+  }
+}
+
+host.onReady((context) => {
+  applyHostReady(context, document.documentElement);
+});
+
+host.onServiceEvent(({ topic, data }) => {
+  if (topic === 'snapshot' && typeof data === 'object' && data !== null) {
+    renderSnapshot(data as Snapshot);
+  }
+});
+
+void loadInitial();
+window.addEventListener('beforeunload', () => host.dispose());
