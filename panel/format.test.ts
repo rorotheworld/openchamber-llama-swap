@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { formatBytes, formatDuration, formatRate, serviceErrorCopy, sparklinePoints } from './format';
+import { formatBytes, formatDuration, formatModelCount, formatRate, hardwareTileValues, serviceErrorCopy, sparklinePoints } from './format';
 
 test('formats bytes, durations and rates', () => {
   expect(formatBytes(null)).toBe('-');
@@ -22,4 +22,23 @@ test('service error copy guides to the extension settings', () => {
   expect(serviceErrorCopy('DISABLED')).toBe('Allow the local service in Settings -> Extensions.');
   expect(serviceErrorCopy('SOMETHING_ELSE')).toBe('Could not load monitoring data.');
   expect(serviceErrorCopy()).toBe('Could not load monitoring data.');
+});
+
+test('formats unknown model totals and hardware tiles with fan', () => {
+  expect(formatModelCount({ loaded: 1, total: null })).toBe('Models 1/?');
+  expect(formatModelCount({ loaded: 1, total: 7 })).toBe('Models 1/7');
+  const tiles = hardwareTileValues({
+    gpu: { utilPercent: 15, memUsedBytes: 5 * 1024 ** 3, memTotalBytes: 10 * 1024 ** 3, tempC: 45, fanPercent: 25 },
+    ramUsedBytes: 4 * 1024 ** 3, ramTotalBytes: 16 * 1024 ** 3, cpuAveragePercent: 30,
+  });
+  expect(tiles?.gpu).toBe('15.0%');
+  expect(tiles?.fan).toBe('25%');
+  expect(tiles?.temp).toBe('45 C');
+  expect(tiles?.vram).toBe('5.0 GB / 10.0 GB');
+  expect(tiles?.cpu).toBe('30.0%');
+  expect(tiles?.ram).toBe('4.0 GB / 16.0 GB');
+  expect(hardwareTileValues(null)).toBeNull();
+  const noGpu = hardwareTileValues({ gpu: null, ramUsedBytes: null, ramTotalBytes: null, cpuAveragePercent: null });
+  expect(noGpu?.fan).toBe('-');
+  expect(noGpu?.gpu).toBe('-');
 });

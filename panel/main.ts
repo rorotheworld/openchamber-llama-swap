@@ -1,8 +1,20 @@
 import { connectHost, HostRequestError } from '@openchamber/sdk';
 import { applyHostReady } from '@openchamber/sdk/ui';
 import type { RecentRequest, Snapshot } from '../shared/snapshot';
-import { formatBytes, formatDuration, formatRate, sparklinePoints } from './format';
-import { showUnavailableView } from './view';
+import {
+  formatBytes,
+  formatDuration,
+  formatModelCount,
+  formatRate,
+  hardwareTileValues,
+  sparklinePoints,
+} from './format';
+import {
+  showDashboardView,
+  showLoadingView,
+  showUnavailableView,
+  shouldApplySnapshot,
+} from './view';
 
 const host = connectHost();
 const root = document.querySelector<HTMLElement>('#root');
@@ -48,6 +60,15 @@ function formatTime(timestamp: string): string {
     second: '2-digit',
   });
 }
+
+// Shown until the first snapshot renders or the initial request fails.
+const loadingView = el('div', 'page');
+const loadingCard = el('section', 'card');
+loadingCard.append(
+  el('div', 'title', 'llama-swap Monitor'),
+  el('div', 'empty', 'Connecting...'),
+);
+loadingView.append(loadingCard);
 
 // Error view shown when the local service has not been approved or started.
 const errorView = el('div', 'page');
@@ -137,9 +158,17 @@ const hardwareTiles = el('div', 'tiles');
 const gpuTile = makeTile('GPU');
 const vramTile = makeTile('VRAM');
 const tempTile = makeTile('GPU temp');
+const fanTile = makeTile('GPU fan');
 const cpuTile = makeTile('CPU');
 const ramTile = makeTile('RAM');
-hardwareTiles.append(gpuTile.root, vramTile.root, tempTile.root, cpuTile.root, ramTile.root);
+hardwareTiles.append(
+  gpuTile.root,
+  vramTile.root,
+  tempTile.root,
+  fanTile.root,
+  cpuTile.root,
+  ramTile.root,
+);
 hardwareCard.append(hardwareTiles, hardwareEmpty);
 dashboard.append(hardwareCard);
 
@@ -160,17 +189,26 @@ const recentEmpty = el('div', 'empty', 'No requests yet');
 recentCard.append(recentWrap, recentEmpty);
 dashboard.append(recentCard);
 
-root.append(errorView, dashboard);
+root.append(loadingView, errorView, dashboard);
+
+const surfaces = {
+  loading: loadingView,
+  dashboard,
+  errorView,
+  errorBody,
+};
+showLoadingView(surfaces);
 
 const numberFormat = new Intl.NumberFormat();
+let lastRenderedPolledAt: number | null = null;
 
 function showUnavailable(code?: string): void {
-  showUnavailableView(dashboard, errorView, errorBody, code);
+  showUnavailableView(surfaces, code);
 }
 
 function renderHardware(snapshot: Snapshot): void {
-  const hardware = snapshot.hardware;
-  if (!hardware) {
+  const values = hardwareTileValues(snapshot.hardware);
+  if (!values) {
     hardwareEmpty.hidden = false;
     hardwareTiles.hidden = true;
     return;
@@ -178,22 +216,12 @@ function renderHardware(snapshot: Snapshot): void {
 
   hardwareEmpty.hidden = true;
   hardwareTiles.hidden = false;
-
-  const gpu = hardware.gpu;
-  gpuTile.value.textContent =
-    gpu && gpu.utilPercent !== null ? `${gpu.utilPercent.toFixed(1)}%` : '-';
-  vramTile.value.textContent =
-    gpu && gpu.memUsedBytes !== null && gpu.memTotalBytes !== null
-      ? `${formatBytes(gpu.memUsedBytes)} / ${formatBytes(gpu.memTotalBytes)}`
-      : '-';
-  tempTile.value.textContent =
-    gpu && gpu.tempC !== null ? `${Math.round(gpu.tempC)} C` : '-';
-  cpuTile.value.textContent =
-    hardware.cpuAveragePercent !== null ? `${hardware.cpuAveragePercent.toFixed(1)}%` : '-';
-  ramTile.value.textContent =
-    hardware.ramUsedBytes !== null && hardware.ramTotalBytes !== null
-      ? `${formatBytes(hardware.ramUsedBytes)} / ${formatBytes(hardware.ramTotalBytes)}`
-      : '-';
+  gpuTile.value.textContent = values.gpu;
+  vramTile.value.textContent = values.vram;
+  tempTile.value.textContent = values.temp;
+  fanTile.value.textContent = values.fan;
+  cpuTile.value.textContent = values.cpu;
+  ramTile.value.textContent = values.ram;
 }
 
 function renderRecent(recent: RecentRequest[]): void {
@@ -218,8 +246,9 @@ function renderRecent(recent: RecentRequest[]): void {
 }
 
 function renderSnapshot(snapshot: Snapshot): void {
-  errorView.hidden = true;
-  dashboard.hidden = false;
+  if (!shouldApplySnapshot(lastRenderedPolledAt, snapshot.polledAt)) return;
+  lastRenderedPolledAt = snapshot.polledAt;
+  showDashboardView(surfaces);
 
   if (snapshot.ok) {
     stateDot.className = 'state-dot ok';
@@ -233,7 +262,7 @@ function renderSnapshot(snapshot: Snapshot): void {
   errorLine.hidden = message === '';
   errorLine.textContent = message;
 
-  modelsText.textContent = `Models ${snapshot.models.loaded}/${snapshot.models.total}`;
+  modelsText.textContent = formatModelCount(snapshot.models);
   runningLine.textContent =
     snapshot.running.length > 0
       ? `Running: ${snapshot.running
@@ -296,12 +325,12 @@ async function loadInitial(): Promise<void> {
   try {
     const response = await host.serviceRequest({ method: 'GET', path: '/snapshot' });
     if (response.status !== 200) {
-      showUnavailable();
+      if (lastRenderedPolledAt === null) showUnavailable();
       return;
     }
     renderSnapshot(JSON.parse(response.body) as Snapshot);
   } catch (error) {
-    showUnavailable(errorCode(error));
+    if (lastRenderedPolledAt === null) showUnavailable(errorCode(error));
   }
 }
 

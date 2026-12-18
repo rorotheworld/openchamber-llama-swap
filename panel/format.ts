@@ -1,5 +1,40 @@
+import type { Hardware } from '../shared/snapshot';
+
 function round1(value: number): number {
   return Math.round(value * 10) / 10;
+}
+
+export function formatModelCount(models: { loaded: number; total: number | null }): string {
+  return `Models ${models.loaded}/${models.total ?? '?'}`;
+}
+
+export type HardwareTileValues = {
+  gpu: string;
+  vram: string;
+  temp: string;
+  fan: string;
+  cpu: string;
+  ram: string;
+};
+
+// Turn the latest hardware sample into the strings shown in the tile grid.
+export function hardwareTileValues(hardware: Hardware | null): HardwareTileValues | null {
+  if (!hardware) return null;
+  const gpu = hardware.gpu;
+  return {
+    gpu: gpu && gpu.utilPercent !== null ? `${gpu.utilPercent.toFixed(1)}%` : '-',
+    vram:
+      gpu && gpu.memUsedBytes !== null && gpu.memTotalBytes !== null
+        ? `${formatBytes(gpu.memUsedBytes)} / ${formatBytes(gpu.memTotalBytes)}`
+        : '-',
+    temp: gpu && gpu.tempC !== null ? `${Math.round(gpu.tempC)} C` : '-',
+    fan: gpu && gpu.fanPercent !== null ? `${Math.round(gpu.fanPercent)}%` : '-',
+    cpu: hardware.cpuAveragePercent !== null ? `${hardware.cpuAveragePercent.toFixed(1)}%` : '-',
+    ram:
+      hardware.ramUsedBytes !== null && hardware.ramTotalBytes !== null
+        ? `${formatBytes(hardware.ramUsedBytes)} / ${formatBytes(hardware.ramTotalBytes)}`
+        : '-',
+  };
 }
 
 export function formatBytes(value: number | null): string {
