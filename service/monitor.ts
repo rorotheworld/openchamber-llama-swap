@@ -97,28 +97,29 @@ function countModels(value: unknown): { loaded: number; total: number } | null {
 }
 
 // Parse one SSE frame and apply inflight operations if this frame is one.
-export function handleSseFrame(frame: string, inflightMap: Map<string, InflightRecord>): void {
+export function handleSseFrame(frame: string, inflightMap: Map<string, InflightRecord>): boolean {
   const dataLines = frame
     .split(/\r?\n/)
     .filter((line) => line.startsWith('data:'))
     .map((line) => line.slice(5).trimStart());
-  if (dataLines.length === 0) return;
+  if (dataLines.length === 0) return false;
 
   let outer: unknown;
   try {
     outer = JSON.parse(dataLines.join('\n'));
   } catch {
-    return;
+    return false;
   }
-  if (!isObject(outer) || outer.type !== 'inflight' || typeof outer.data !== 'string') return;
+  if (!isObject(outer) || outer.type !== 'inflight' || typeof outer.data !== 'string') return false;
 
   let inner: unknown;
   try {
     inner = JSON.parse(outer.data);
   } catch {
-    return;
+    return false;
   }
   applyInflightEvent(inflightMap, inner, Date.now());
+  return true;
 }
 
 export function createMonitor(options: MonitorOptions): Monitor {
@@ -179,6 +180,12 @@ export function createMonitor(options: MonitorOptions): Monitor {
     }
   }
 
+  function publishInflightUpdate(): void {
+    if (stopped || !latest.ok) return;
+    const now = Date.now();
+    publish({ ...latest, polledAt: now, inflight: toInflightViews(inflightMap, now) });
+  }
+
   async function performRefresh(
     now: number,
     stopSignal: AbortSignal,
@@ -197,18 +204,18 @@ export function createMonitor(options: MonitorOptions): Monitor {
         : Promise.resolve<Result<unknown>>({ ok: true, value: null }),
     ]);
 
-    if (shouldFetchHardware) {
+    if (shouldFetchHardware && perfR.ok) {
       lastHardwareAt = now;
-      if (perfR.ok) {
-        const summary: PerformanceSummary | null = reducePerformance(perfR.value);
-        if (summary) {
-          cachedHardware = summary.hardware;
-          cachedWaiting = summary.waiting;
-        }
+      const summary: PerformanceSummary | null = reducePerformance(perfR.value);
+      if (summary) {
+        cachedHardware = summary.hardware;
+        cachedWaiting = summary.waiting;
       }
     }
 
     if (!runningR.ok) {
+      // Requests cannot be alive when llama-swap itself is unreachable.
+      inflightMap.clear();
       const failed: Snapshot = {
         ok: false,
         error: 'llama-swap is not reachable',
@@ -230,7 +237,7 @@ export function createMonitor(options: MonitorOptions): Monitor {
 
     const running = parseRunning(runningR.value);
     const modelCount = modelsR.ok ? countModels(modelsR.value) : null;
-    const models = modelCount ?? { loaded: running.length, total: 0 };
+    const models = modelCount ?? { loaded: running.length, total: null };
     const activity = summarizeActivity(activityR.ok ? activityR.value : undefined);
     const version =
       versionR.ok && isObject(versionR.value) && typeof versionR.value.version === 'string'
@@ -253,7 +260,7 @@ export function createMonitor(options: MonitorOptions): Monitor {
     const combined = combineMetrics(metricResults);
 
     let throughput: Throughput;
-    if (combined) {
+    if (combined && (combined.decodeTps !== null || combined.promptTps !== null)) {
       throughput = {
         source: 'metrics',
         decodeTps: combined.decodeTps,
@@ -349,7 +356,11 @@ export function createMonitor(options: MonitorOptions): Monitor {
           buffer += decoder.decode(value, { stream: true });
           const frames = buffer.split(/\r?\n\r?\n/);
           buffer = frames.pop() ?? '';
-          for (const frame of frames) handleSseFrame(frame, inflightMap);
+          let applied = false;
+          for (const frame of frames) {
+            if (handleSseFrame(frame, inflightMap)) applied = true;
+          }
+          if (applied) publishInflightUpdate();
         }
       } catch {
         // Connection failed or was aborted; retry below unless stopped.

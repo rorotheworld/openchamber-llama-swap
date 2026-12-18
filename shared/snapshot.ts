@@ -36,7 +36,7 @@ export type Snapshot = {
   polledAt: number;
   version: string | null;
   running: RunningModel[];
-  models: { loaded: number; total: number };
+  models: { loaded: number; total: number | null };
   waiting: number;
   inflight: InflightView[];
   throughput: Throughput;

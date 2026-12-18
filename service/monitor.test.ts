@@ -28,6 +28,31 @@ function fakeFetch(routes: Record<string, () => Response>): typeof fetch {
   }) as typeof fetch;
 }
 
+async function waitFor(check: () => boolean, timeoutMs = 1000): Promise<void> {
+  const started = Date.now();
+  while (!check()) {
+    if (Date.now() - started > timeoutMs) throw new Error('timed out waiting for condition');
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+}
+
+function inflightFrame(id: string): string {
+  return `data:${JSON.stringify({
+    type: 'inflight',
+    data: JSON.stringify({
+      operation: 'snapshot',
+      requests: [{
+        id,
+        timestamp: '2026-12-18T09:00:00Z',
+        model: 'qwen3.5-4b',
+        req_path: '/v1/chat/completions',
+        method: 'POST',
+        resp_bytes: 12,
+      }],
+    }),
+  })}\n\n`;
+}
+
 test('refresh builds a metrics-backed snapshot', async () => {
   const base = 'http://swap.test';
   const fetchImpl = fakeFetch({
@@ -286,4 +311,166 @@ test('metrics 501 with empty activity reports no live throughput', async () => {
 
   const s = await createMonitor({ baseUrl: base, fetchImpl }).refresh(10_000);
   expect(s.throughput).toEqual({ source: 'none', decodeTps: null, promptTps: null, processing: null, deferred: null });
+});
+
+test('counters-only metrics fall back to activity or none', async () => {
+  const base = 'http://swap.test';
+  let activityPayload: unknown = activity;
+  const routes: Record<string, () => Response> = {
+    [`${base}/api/version`]: () => json({ version: 'v284' }),
+    [`${base}/running`]: () => json({ running: [
+      { model: 'qwen3.5-4b', state: 'ready', proxy: 'http://localhost:5805', ttl: 600 },
+    ] }),
+    [`${base}/v1/models`]: () => json({ data: [{ status: { value: 'loaded' } }] }),
+    [`${base}/api/metrics/activity?limit=25`]: () => json(activityPayload),
+    [`${base}/api/performance`]: () => json({ series: [] }),
+    'http://localhost:5805/metrics': () => text('llamacpp:requests_processing 1\n'),
+  };
+  const fetchImpl = fakeFetch(routes);
+
+  const fromActivity = await createMonitor({ baseUrl: base, fetchImpl }).refresh(10_000);
+  expect(fromActivity.throughput).toEqual({
+    source: 'activity',
+    decodeTps: 80,
+    promptTps: 500,
+    processing: null,
+    deferred: null,
+  });
+
+  activityPayload = { data: [] };
+  const none = await createMonitor({ baseUrl: base, fetchImpl }).refresh(10_000);
+  expect(none.throughput).toEqual({
+    source: 'none',
+    decodeTps: null,
+    promptTps: null,
+    processing: null,
+    deferred: null,
+  });
+});
+
+test('models total is null when /v1/models fails but /running works', async () => {
+  const base = 'http://swap.test';
+  const routes: Record<string, () => Response> = {
+    [`${base}/api/version`]: () => json({ version: 'v284' }),
+    [`${base}/running`]: () => json({ running: [
+      { model: 'qwen3.5-4b', state: 'ready', proxy: 'http://localhost:5805', ttl: 600 },
+    ] }),
+    [`${base}/v1/models`]: () => text('fail', 500),
+    [`${base}/api/metrics/activity?limit=25`]: () => json({ data: [] }),
+    [`${base}/api/performance`]: () => json({ series: [] }),
+    'http://localhost:5805/metrics': () => text('not enabled', 501),
+  };
+  const s = await createMonitor({ baseUrl: base, fetchImpl: fakeFetch(routes) }).refresh(10_000);
+  expect(s.ok).toBe(true);
+  expect(s.models).toEqual({ loaded: 1, total: null });
+});
+
+test('unreachable refresh clears stale inflight rows', async () => {
+  const base = 'http://swap.test';
+  const encoder = new TextEncoder();
+  let sseController!: ReadableStreamDefaultController<Uint8Array>;
+  let runningFails = false;
+  const routes: Record<string, () => Response> = {
+    [`${base}/api/version`]: () => json({ version: 'v284' }),
+    [`${base}/v1/models`]: () => json({ data: [] }),
+    [`${base}/api/metrics/activity?limit=25`]: () => json({ data: [] }),
+    [`${base}/api/performance`]: () => json({ series: [] }),
+  };
+  const fetchImpl = (async (input: RequestInfo | URL) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    if (url === `${base}/api/events`) {
+      return new Response(new ReadableStream({
+        start(controller) { sseController = controller; },
+      }), { status: 200, headers: { 'content-type': 'text/event-stream' } });
+    }
+    if (url === `${base}/running`) {
+      if (runningFails) throw new Error('down');
+      return json({ running: [] });
+    }
+    const make = routes[url];
+    if (!make) throw new Error(`unexpected url ${url}`);
+    return make();
+  }) as typeof fetch;
+
+  const monitor = createMonitor({ baseUrl: base, fetchImpl, pollMs: 60_000 });
+  try {
+    monitor.start();
+    await waitFor(() => monitor.getSnapshot().ok && sseController !== undefined);
+    sseController.enqueue(encoder.encode(inflightFrame('req-1')));
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    const healthy = await monitor.refresh(2000);
+    expect(healthy.inflight.map((item) => item.id)).toEqual(['req-1']);
+    runningFails = true;
+    const down = await monitor.refresh(3000);
+    expect(down.ok).toBe(false);
+    expect(down.inflight).toEqual([]);
+  } finally {
+    monitor.stop();
+  }
+});
+
+test('failed performance fetch retries on the next refresh', async () => {
+  const base = 'http://swap.test';
+  let performanceCalls = 0;
+  const fetchImpl = (async (input: RequestInfo | URL) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    if (url === `${base}/api/version`) return json({ version: 'v284' });
+    if (url === `${base}/running`) return json({ running: [] });
+    if (url === `${base}/v1/models`) return json({ data: [] });
+    if (url === `${base}/api/metrics/activity?limit=25`) return json({ data: [] });
+    if (url === `${base}/api/performance`) {
+      performanceCalls += 1;
+      if (performanceCalls === 1) return text('fail', 500);
+      return json({ series: [{ device: 'system', metric: 'mem.used', v: [512] }] });
+    }
+    throw new Error(`unexpected url ${url}`);
+  }) as typeof fetch;
+
+  const monitor = createMonitor({ baseUrl: base, fetchImpl });
+  const first = await monitor.refresh(1000);
+  expect(first.hardware).toBeNull();
+  expect(performanceCalls).toBe(1);
+  const second = await monitor.refresh(3000);
+  expect(performanceCalls).toBe(2);
+  expect(second.hardware?.ramUsedBytes).toBe(512);
+});
+
+test('applying an SSE inflight event publishes without waiting for a poll tick', async () => {
+  const base = 'http://swap.test';
+  const encoder = new TextEncoder();
+  let sseController!: ReadableStreamDefaultController<Uint8Array>;
+  const updates: Snapshot[] = [];
+  const routes: Record<string, () => Response> = {
+    [`${base}/api/version`]: () => json({ version: 'v284' }),
+    [`${base}/running`]: () => json({ running: [] }),
+    [`${base}/v1/models`]: () => json({ data: [] }),
+    [`${base}/api/metrics/activity?limit=25`]: () => json({ data: [] }),
+    [`${base}/api/performance`]: () => json({ series: [] }),
+  };
+  const fetchImpl = (async (input: RequestInfo | URL) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    if (url === `${base}/api/events`) {
+      return new Response(new ReadableStream({
+        start(controller) { sseController = controller; },
+      }), { status: 200, headers: { 'content-type': 'text/event-stream' } });
+    }
+    const make = routes[url];
+    if (!make) throw new Error(`unexpected url ${url}`);
+    return make();
+  }) as typeof fetch;
+
+  const monitor = createMonitor({
+    baseUrl: base,
+    fetchImpl,
+    pollMs: 60_000,
+    onUpdate: (snapshot) => updates.push(snapshot),
+  });
+  try {
+    monitor.start();
+    await waitFor(() => updates.length > 0 && updates[0].ok && sseController !== undefined);
+    sseController.enqueue(encoder.encode(inflightFrame('req-1')));
+    await waitFor(() => updates.some((snapshot) => snapshot.inflight[0]?.id === 'req-1'));
+  } finally {
+    monitor.stop();
+  }
 });
