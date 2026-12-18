@@ -56,6 +56,35 @@ test('applyInflightEvent handles snapshot, upsert and remove', () => {
   expect([...map.keys()]).toEqual(['2']);
 });
 
+test('malformed snapshots do not clear inflight state', () => {
+  const map = new Map<string, InflightRecord>([
+    ['keep', { id: 'keep', model: 'm', method: 'POST', path: '/x', startedAt: 1000, respBytes: 1 }],
+  ]);
+  const before = [...map.entries()];
+  expect(applyInflightEvent(map, { operation: 'snapshot' }, 2000)).toBe(false);
+  expect(applyInflightEvent(map, { operation: 'snapshot', requests: 'bad' }, 2000)).toBe(false);
+  expect([...map.entries()]).toEqual(before);
+});
+
+test('missing timestamps preserve existing startedAt for duplicate detection', () => {
+  const map = new Map<string, InflightRecord>();
+  const snapshot = { operation: 'snapshot', requests: [
+    { id: '1', model: 'm', req_path: '/x', method: 'POST', resp_bytes: 1 },
+  ] };
+  const upsert = { operation: 'upsert', request: {
+    id: '1', model: 'm', req_path: '/x', method: 'POST', resp_bytes: 2,
+  } };
+  expect(applyInflightEvent(map, snapshot, 1000)).toBe(true);
+  expect(map.get('1')?.startedAt).toBe(1000);
+  expect(applyInflightEvent(map, snapshot, 2000)).toBe(false);
+  expect(map.get('1')?.startedAt).toBe(1000);
+  expect(applyInflightEvent(map, upsert, 3000)).toBe(true);
+  expect(map.get('1')?.respBytes).toBe(2);
+  expect(map.get('1')?.startedAt).toBe(1000);
+  expect(applyInflightEvent(map, upsert, 4000)).toBe(false);
+  expect(map.get('1')?.startedAt).toBe(1000);
+});
+
 test('toInflightViews computes elapsed from timestamp and sorts by start time', () => {
   const map = new Map<string, InflightRecord>([
     ['b', { id: 'b', model: 'm', method: 'POST', path: '/b', startedAt: 2000, respBytes: 5 }],

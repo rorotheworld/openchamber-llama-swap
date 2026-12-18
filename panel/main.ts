@@ -10,6 +10,7 @@ import {
   sparklinePoints,
 } from './format';
 import {
+  isSnapshotValue,
   planInitialError,
   planInitialResponse,
   showDashboardView,
@@ -340,8 +341,8 @@ host.onReady((context) => {
 });
 
 host.onServiceEvent(({ topic, data }) => {
-  if (topic === 'snapshot' && typeof data === 'object' && data !== null) {
-    renderSnapshot(data as Snapshot);
+  if (topic === 'snapshot' && isSnapshotValue(data)) {
+    renderSnapshot(data);
   }
 });
 

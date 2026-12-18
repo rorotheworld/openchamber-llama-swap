@@ -1,6 +1,136 @@
 import type { Snapshot } from '../shared/snapshot';
 import { serviceErrorCopy } from './format';
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function isFiniteNumber(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value);
+}
+
+function isNumberOrNull(value: unknown): value is number | null {
+  return value === null || isFiniteNumber(value);
+}
+
+// Runtime guard so malformed host/service payloads cannot partially render or throw.
+export function isSnapshotValue(value: unknown): value is Snapshot {
+  if (!isRecord(value)) return false;
+  if (typeof value.ok !== 'boolean' || !isFiniteNumber(value.polledAt)) return false;
+  if (value.error !== null && typeof value.error !== 'string') return false;
+  if (value.version !== null && typeof value.version !== 'string') return false;
+  if (!isFiniteNumber(value.waiting)) return false;
+
+  if (!isRecord(value.models)) return false;
+  if (!isFiniteNumber(value.models.loaded)) return false;
+  if (!(value.models.total === null || isFiniteNumber(value.models.total))) return false;
+
+  if (!Array.isArray(value.running)) return false;
+  for (const item of value.running) {
+    if (
+      !isRecord(item) ||
+      typeof item.model !== 'string' ||
+      typeof item.state !== 'string' ||
+      typeof item.proxy !== 'string' ||
+      !isNumberOrNull(item.ttl)
+    ) {
+      return false;
+    }
+  }
+
+  if (!Array.isArray(value.inflight)) return false;
+  for (const item of value.inflight) {
+    if (
+      !isRecord(item) ||
+      typeof item.id !== 'string' ||
+      typeof item.model !== 'string' ||
+      typeof item.method !== 'string' ||
+      typeof item.path !== 'string' ||
+      !isFiniteNumber(item.elapsedMs) ||
+      !isFiniteNumber(item.respBytes)
+    ) {
+      return false;
+    }
+  }
+
+  if (!isRecord(value.throughput)) return false;
+  const throughput = value.throughput;
+  if (
+    throughput.source !== 'metrics' &&
+    throughput.source !== 'activity' &&
+    throughput.source !== 'none'
+  ) {
+    return false;
+  }
+  if (
+    !isNumberOrNull(throughput.decodeTps) ||
+    !isNumberOrNull(throughput.promptTps) ||
+    !isNumberOrNull(throughput.processing) ||
+    !isNumberOrNull(throughput.deferred)
+  ) {
+    return false;
+  }
+
+  if (!isRecord(value.totals)) return false;
+  if (
+    !isFiniteNumber(value.totals.input) ||
+    !isFiniteNumber(value.totals.output) ||
+    !isFiniteNumber(value.totals.cache)
+  ) {
+    return false;
+  }
+
+  if (!Array.isArray(value.sparkline) || !value.sparkline.every(isFiniteNumber)) return false;
+
+  if (value.hardware !== null) {
+    if (!isRecord(value.hardware)) return false;
+    const hardware = value.hardware;
+    if (
+      !(
+        hardware.gpu === null ||
+        (isRecord(hardware.gpu) &&
+          isNumberOrNull(hardware.gpu.utilPercent) &&
+          isNumberOrNull(hardware.gpu.memUsedBytes) &&
+          isNumberOrNull(hardware.gpu.memTotalBytes) &&
+          isNumberOrNull(hardware.gpu.tempC) &&
+          isNumberOrNull(hardware.gpu.fanPercent))
+      )
+    ) {
+      return false;
+    }
+    if (
+      !isNumberOrNull(hardware.ramUsedBytes) ||
+      !isNumberOrNull(hardware.ramTotalBytes) ||
+      !isNumberOrNull(hardware.cpuAveragePercent)
+    ) {
+      return false;
+    }
+  }
+
+  if (!Array.isArray(value.recent)) return false;
+  for (const item of value.recent) {
+    if (
+      !isRecord(item) ||
+      !isFiniteNumber(item.id) ||
+      typeof item.timestamp !== 'string' ||
+      typeof item.model !== 'string' ||
+      typeof item.task !== 'string' ||
+      typeof item.path !== 'string' ||
+      !isFiniteNumber(item.status) ||
+      !isFiniteNumber(item.inputTokens) ||
+      !isFiniteNumber(item.outputTokens) ||
+      !isFiniteNumber(item.cacheTokens) ||
+      !isNumberOrNull(item.decodeTps) ||
+      !isNumberOrNull(item.promptTps) ||
+      !isFiniteNumber(item.durationMs)
+    ) {
+      return false;
+    }
+  }
+
+  return true;
+}
+
 export type VisibilityTarget = { hidden: boolean };
 export type TextTarget = { textContent: string | null };
 
@@ -55,17 +185,20 @@ export function planInitialResponse(
     return lastPolledAt === null ? { action: 'error' } : { action: 'ignore' };
   }
 
-  let snapshot: Snapshot;
+  let parsed: unknown;
   try {
-    snapshot = JSON.parse(body) as Snapshot;
+    parsed = JSON.parse(body);
   } catch {
     return lastPolledAt === null ? { action: 'error' } : { action: 'ignore' };
   }
+  if (!isSnapshotValue(parsed)) {
+    return lastPolledAt === null ? { action: 'error' } : { action: 'ignore' };
+  }
 
-  if (!shouldApplySnapshot(lastPolledAt, snapshot.polledAt)) {
+  if (!shouldApplySnapshot(lastPolledAt, parsed.polledAt)) {
     return { action: 'ignore' };
   }
-  return { action: 'render', snapshot };
+  return { action: 'render', snapshot: parsed };
 }
 
 // Decide what to do when the first GET /snapshot request throws.

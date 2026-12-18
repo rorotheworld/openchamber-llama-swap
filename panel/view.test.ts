@@ -1,6 +1,7 @@
 import { expect, test } from 'bun:test';
 import type { Snapshot } from '../shared/snapshot';
 import {
+  isSnapshotValue,
   planInitialError,
   planInitialResponse,
   showDashboardView,
@@ -79,4 +80,15 @@ test('initial response plan renders, errors or ignores older results', () => {
 test('initial error plan shows error only when nothing rendered', () => {
   expect(planInitialError(null)).toEqual({ action: 'error' });
   expect(planInitialError(100)).toEqual({ action: 'ignore' });
+});
+
+test('malformed JSON shapes are rejected as snapshot values', () => {
+  expect(isSnapshotValue(snapshotAt(1))).toBe(true);
+  for (const value of [null, {}, [], 42, 'x', { polledAt: 1 }, { polledAt: 'x' }]) {
+    expect(isSnapshotValue(value)).toBe(false);
+  }
+  for (const body of ['null', '{}', '[]', '42', '"x"', '{"polledAt":"x"}']) {
+    expect(planInitialResponse(null, 200, body)).toEqual({ action: 'error' });
+    expect(planInitialResponse(100, 200, body)).toEqual({ action: 'ignore' });
+  }
 });

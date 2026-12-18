@@ -53,6 +53,61 @@ function inflightFrame(id: string): string {
   })}\n\n`;
 }
 
+// SSE stream whose send() resolves only after the monitor has processed that chunk.
+function controlledSse() {
+  const encoder = new TextEncoder();
+  const chunks: string[] = [];
+  let waiter: (() => void) | null = null;
+  let sent = 0;
+  let delivered = 0;
+  let processedCount = 0;
+  const waiters: Array<{ target: number; resolve: () => void }> = [];
+  const settle = () => {
+    while (waiters.length > 0 && waiters[0].target <= processedCount) {
+      waiters.shift()!.resolve();
+    }
+  };
+  const stream = new ReadableStream<Uint8Array>({
+    start() {},
+    pull(controller) {
+      if (delivered > processedCount) {
+        processedCount = delivered;
+        settle();
+      }
+      if (chunks.length > 0) {
+        controller.enqueue(encoder.encode(chunks.shift()!));
+        delivered += 1;
+        return;
+      }
+      return new Promise<void>((resolve) => {
+        waiter = () => {
+          waiter = null;
+          const next = chunks.shift();
+          if (next === undefined) {
+            resolve();
+            return;
+          }
+          controller.enqueue(encoder.encode(next));
+          delivered += 1;
+          resolve();
+        };
+      });
+    },
+  });
+
+  function send(text: string): Promise<void> {
+    sent += 1;
+    const processed = new Promise<void>((resolve) => {
+      waiters.push({ target: sent, resolve });
+    });
+    chunks.push(text);
+    waiter?.();
+    return processed;
+  }
+
+  return { stream, send };
+}
+
 test('refresh builds a metrics-backed snapshot', async () => {
   const base = 'http://swap.test';
   const fetchImpl = fakeFetch({
@@ -439,8 +494,7 @@ test('failed performance fetch retries on the next refresh', async () => {
 
 test('applying an SSE inflight event publishes without waiting for a poll tick', async () => {
   const base = 'http://swap.test';
-  const encoder = new TextEncoder();
-  let sseController!: ReadableStreamDefaultController<Uint8Array>;
+  const sse = controlledSse();
   const updates: Snapshot[] = [];
   const routes: Record<string, () => Response> = {
     [`${base}/api/version`]: () => json({ version: 'v284' }),
@@ -452,9 +506,7 @@ test('applying an SSE inflight event publishes without waiting for a poll tick',
   const fetchImpl = (async (input: RequestInfo | URL) => {
     const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
     if (url === `${base}/api/events`) {
-      return new Response(new ReadableStream({
-        start(controller) { sseController = controller; },
-      }), { status: 200, headers: { 'content-type': 'text/event-stream' } });
+      return new Response(sse.stream, { status: 200, headers: { 'content-type': 'text/event-stream' } });
     }
     const make = routes[url];
     if (!make) throw new Error(`unexpected url ${url}`);
@@ -469,12 +521,14 @@ test('applying an SSE inflight event publishes without waiting for a poll tick',
   });
   try {
     monitor.start();
-    await waitFor(() => updates.length > 0 && updates[0].ok && sseController !== undefined);
-    sseController.enqueue(encoder.encode('data:{"type":"modelStatus","data":"[]"}\n\n'));
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    await waitFor(() => updates.length === 1 && updates[0].ok);
+    await sse.send('data:{"type":"modelStatus","data":"[]"}\n\n');
     expect(updates).toHaveLength(1);
-    sseController.enqueue(encoder.encode(inflightFrame('req-1')));
-    await waitFor(() => updates.length > 1 && updates.some((snapshot) => snapshot.inflight[0]?.id === 'req-1'));
+    await sse.send(inflightFrame('req-1'));
+    expect(updates).toHaveLength(2);
+    expect(updates[1].inflight[0]?.id).toBe('req-1');
+    await sse.send(inflightFrame('req-1'));
+    expect(updates).toHaveLength(2);
   } finally {
     monitor.stop();
   }
@@ -508,7 +562,7 @@ test('SSE inflight during in-flight poll keeps published polledAt monotonic', as
       if (runningCalls === 1) return json({ running: [] });
       notifyPollStarted();
       await pollGate;
-      return json({ running: [] });
+      return json({ running: [{ model: 'poll-model', state: 'ready', proxy: '', ttl: null }] });
     }
     const make = routes[url];
     if (!make) throw new Error(`unexpected url ${url}`);
@@ -530,10 +584,15 @@ test('SSE inflight during in-flight poll keeps published polledAt monotonic', as
     await waitFor(() => updates.some((snapshot) => snapshot.inflight[0]?.id === 'req-2'));
     const sseUpdate = updates.find((snapshot) => snapshot.inflight[0]?.id === 'req-2');
     expect(sseUpdate).toBeDefined();
+    const updatesBeforePoll = updates.length;
     releasePoll();
-    await slowPoll;
+    const pollResult = await slowPoll;
+    expect(updates.length).toBe(updatesBeforePoll + 1);
+    const last = updates.at(-1);
+    expect(last?.running[0]?.model).toBe('poll-model');
+    expect(last?.polledAt).toBeGreaterThanOrEqual(sseUpdate?.polledAt ?? 0);
+    expect(pollResult.polledAt).toBeGreaterThanOrEqual(sseUpdate?.polledAt ?? 0);
     expect(monitor.getSnapshot().polledAt).toBeGreaterThanOrEqual(sseUpdate?.polledAt ?? 0);
-    expect(updates.at(-1)?.polledAt).toBeGreaterThanOrEqual(sseUpdate?.polledAt ?? 0);
   } finally {
     monitor.stop();
   }

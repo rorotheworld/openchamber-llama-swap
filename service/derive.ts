@@ -82,18 +82,26 @@ export function summarizeActivity(payload: unknown, limit = 25): ActivitySummary
   return { recent, totals, sparkline, fallback };
 }
 
-function toInflightRecord(raw: unknown, nowMs: number): InflightRecord | null {
+function toInflightRecord(
+  raw: unknown,
+  nowMs: number,
+  existingMap?: Map<string, InflightRecord>,
+): InflightRecord | null {
   if (!isObject(raw)) return null;
   const id = typeof raw.id === 'string' && raw.id !== '' ? raw.id : '';
   if (!id) return null;
 
-  const startedAt = typeof raw.timestamp === 'string' ? Date.parse(raw.timestamp) : Number.NaN;
+  const parsedStartedAt =
+    typeof raw.timestamp === 'string' ? Date.parse(raw.timestamp) : Number.NaN;
+  const existing = existingMap?.get(id);
   return {
     id,
     model: asString(raw.model),
     method: asString(raw.method),
     path: asString(raw.req_path),
-    startedAt: Number.isFinite(startedAt) ? startedAt : nowMs,
+    startedAt: Number.isFinite(parsedStartedAt)
+      ? parsedStartedAt
+      : existing?.startedAt ?? nowMs,
     respBytes: asNonNegativeNumber(raw.resp_bytes),
   };
 }
@@ -119,12 +127,11 @@ export function applyInflightEvent(
   if (!isObject(payload)) return false;
 
   if (payload.operation === 'snapshot') {
+    if (!Array.isArray(payload.requests)) return false;
     const next = new Map<string, InflightRecord>();
-    if (Array.isArray(payload.requests)) {
-      for (const raw of payload.requests) {
-        const record = toInflightRecord(raw, nowMs);
-        if (record) next.set(record.id, record);
-      }
+    for (const raw of payload.requests) {
+      const record = toInflightRecord(raw, nowMs, map);
+      if (record) next.set(record.id, record);
     }
     if (next.size === map.size) {
       let same = true;
@@ -143,7 +150,7 @@ export function applyInflightEvent(
   }
 
   if (payload.operation === 'upsert') {
-    const record = toInflightRecord(payload.request, nowMs);
+    const record = toInflightRecord(payload.request, nowMs, map);
     if (!record) return false;
     const current = map.get(record.id);
     if (current && sameInflightRecord(current, record)) return false;

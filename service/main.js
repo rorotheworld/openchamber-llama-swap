@@ -287,19 +287,20 @@ function summarizeActivity(payload, limit = 25) {
   };
   return { recent, totals, sparkline, fallback };
 }
-function toInflightRecord(raw, nowMs) {
+function toInflightRecord(raw, nowMs, existingMap) {
   if (!isObject(raw))
     return null;
   const id = typeof raw.id === "string" && raw.id !== "" ? raw.id : "";
   if (!id)
     return null;
-  const startedAt = typeof raw.timestamp === "string" ? Date.parse(raw.timestamp) : Number.NaN;
+  const parsedStartedAt = typeof raw.timestamp === "string" ? Date.parse(raw.timestamp) : Number.NaN;
+  const existing = existingMap?.get(id);
   return {
     id,
     model: asString(raw.model),
     method: asString(raw.method),
     path: asString(raw.req_path),
-    startedAt: Number.isFinite(startedAt) ? startedAt : nowMs,
+    startedAt: Number.isFinite(parsedStartedAt) ? parsedStartedAt : existing?.startedAt ?? nowMs,
     respBytes: asNonNegativeNumber(raw.resp_bytes)
   };
 }
@@ -310,13 +311,13 @@ function applyInflightEvent(map, payload, nowMs) {
   if (!isObject(payload))
     return false;
   if (payload.operation === "snapshot") {
+    if (!Array.isArray(payload.requests))
+      return false;
     const next = new Map;
-    if (Array.isArray(payload.requests)) {
-      for (const raw of payload.requests) {
-        const record = toInflightRecord(raw, nowMs);
-        if (record)
-          next.set(record.id, record);
-      }
+    for (const raw of payload.requests) {
+      const record = toInflightRecord(raw, nowMs, map);
+      if (record)
+        next.set(record.id, record);
     }
     if (next.size === map.size) {
       let same = true;
@@ -336,7 +337,7 @@ function applyInflightEvent(map, payload, nowMs) {
     return true;
   }
   if (payload.operation === "upsert") {
-    const record = toInflightRecord(payload.request, nowMs);
+    const record = toInflightRecord(payload.request, nowMs, map);
     if (!record)
       return false;
     const current = map.get(record.id);
@@ -577,20 +578,21 @@ function createMonitor(options) {
   }
   function publish(snapshot) {
     if (stopped)
-      return;
+      return snapshot;
     const polledAt = Math.max(snapshot.polledAt, lastPublishedPolledAt);
     const next = polledAt === snapshot.polledAt ? snapshot : { ...snapshot, polledAt };
     lastPublishedPolledAt = polledAt;
     latest = next;
     const serialized = JSON.stringify(next);
     if (serialized === lastEmitted)
-      return;
+      return next;
     lastEmitted = serialized;
     if (!options.onUpdate)
-      return;
+      return next;
     try {
       options.onUpdate(next);
     } catch {}
+    return next;
   }
   function publishInflightUpdate() {
     if (stopped || !latest.ok)
@@ -633,7 +635,7 @@ function createMonitor(options) {
         recent: []
       };
       if (!stopped && generation === refreshGeneration)
-        publish(failed);
+        return publish(failed);
       return failed;
     }
     const running = parseRunning(runningR.value);
@@ -686,7 +688,7 @@ function createMonitor(options) {
       recent: activity.recent
     };
     if (!stopped && generation === refreshGeneration)
-      publish(snapshot);
+      return publish(snapshot);
     return snapshot;
   }
   function refresh(now = Date.now()) {

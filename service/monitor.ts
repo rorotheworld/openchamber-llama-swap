@@ -166,8 +166,8 @@ export function createMonitor(options: MonitorOptions): Monitor {
     return await response.text();
   }
 
-  function publish(snapshot: Snapshot): void {
-    if (stopped) return;
+  function publish(snapshot: Snapshot): Snapshot {
+    if (stopped) return snapshot;
     // Polls and SSE both publish; keep polledAt monotonic so the panel ordering
     // guard never drops a fresh poll that finishes after an SSE event.
     const polledAt = Math.max(snapshot.polledAt, lastPublishedPolledAt);
@@ -175,14 +175,15 @@ export function createMonitor(options: MonitorOptions): Monitor {
     lastPublishedPolledAt = polledAt;
     latest = next;
     const serialized = JSON.stringify(next);
-    if (serialized === lastEmitted) return;
+    if (serialized === lastEmitted) return next;
     lastEmitted = serialized;
-    if (!options.onUpdate) return;
+    if (!options.onUpdate) return next;
     try {
       options.onUpdate(next);
     } catch {
       // A listener failure must not break monitoring for later refreshes.
     }
+    return next;
   }
 
   function publishInflightUpdate(): void {
@@ -236,7 +237,7 @@ export function createMonitor(options: MonitorOptions): Monitor {
         hardware: cachedHardware,
         recent: [],
       };
-      if (!stopped && generation === refreshGeneration) publish(failed);
+      if (!stopped && generation === refreshGeneration) return publish(failed);
       return failed;
     }
 
@@ -300,7 +301,7 @@ export function createMonitor(options: MonitorOptions): Monitor {
       hardware: cachedHardware,
       recent: activity.recent,
     };
-    if (!stopped && generation === refreshGeneration) publish(snapshot);
+    if (!stopped && generation === refreshGeneration) return publish(snapshot);
     return snapshot;
   }
 
