@@ -491,23 +491,24 @@ function countModels(value) {
 function handleSseFrame(frame, inflightMap) {
   const dataLines = frame.split(/\r?\n/).filter((line) => line.startsWith("data:")).map((line) => line.slice(5).trimStart());
   if (dataLines.length === 0)
-    return;
+    return false;
   let outer;
   try {
     outer = JSON.parse(dataLines.join(`
 `));
   } catch {
-    return;
+    return false;
   }
   if (!isObject2(outer) || outer.type !== "inflight" || typeof outer.data !== "string")
-    return;
+    return false;
   let inner;
   try {
     inner = JSON.parse(outer.data);
   } catch {
-    return;
+    return false;
   }
   applyInflightEvent(inflightMap, inner, Date.now());
+  return true;
 }
 function createMonitor(options) {
   const fetchImpl = options.fetchImpl ?? fetch;
@@ -565,6 +566,12 @@ function createMonitor(options) {
       options.onUpdate(snapshot);
     } catch {}
   }
+  function publishInflightUpdate() {
+    if (stopped || !latest.ok)
+      return;
+    const now = Date.now();
+    publish({ ...latest, polledAt: now, inflight: toInflightViews(inflightMap, now) });
+  }
   async function performRefresh(now, stopSignal, generation) {
     const shouldFetchHardware = lastHardwareAt === null || now - lastHardwareAt >= hardwareMs;
     const [versionR, runningR, modelsR, activityR, perfR] = await Promise.all([
@@ -574,17 +581,16 @@ function createMonitor(options) {
       settle(fetchJson(`${baseUrl}/api/metrics/activity?limit=25`, stopSignal)),
       shouldFetchHardware ? settle(fetchJson(`${baseUrl}/api/performance`, stopSignal)) : Promise.resolve({ ok: true, value: null })
     ]);
-    if (shouldFetchHardware) {
+    if (shouldFetchHardware && perfR.ok) {
       lastHardwareAt = now;
-      if (perfR.ok) {
-        const summary = reducePerformance(perfR.value);
-        if (summary) {
-          cachedHardware = summary.hardware;
-          cachedWaiting = summary.waiting;
-        }
+      const summary = reducePerformance(perfR.value);
+      if (summary) {
+        cachedHardware = summary.hardware;
+        cachedWaiting = summary.waiting;
       }
     }
     if (!runningR.ok) {
+      inflightMap.clear();
       const failed = {
         ok: false,
         error: "llama-swap is not reachable",
@@ -606,7 +612,7 @@ function createMonitor(options) {
     }
     const running = parseRunning(runningR.value);
     const modelCount = modelsR.ok ? countModels(modelsR.value) : null;
-    const models = modelCount ?? { loaded: running.length, total: 0 };
+    const models = modelCount ?? { loaded: running.length, total: null };
     const activity = summarizeActivity(activityR.ok ? activityR.value : undefined);
     const version = versionR.ok && isObject2(versionR.value) && typeof versionR.value.version === "string" ? versionR.value.version : null;
     const metricResults = await Promise.all(running.filter((item) => /^https?:\/\//i.test(item.proxy)).map(async (item) => {
@@ -619,7 +625,7 @@ function createMonitor(options) {
     }));
     const combined = combineMetrics(metricResults);
     let throughput;
-    if (combined) {
+    if (combined && (combined.decodeTps !== null || combined.promptTps !== null)) {
       throughput = {
         source: "metrics",
         decodeTps: combined.decodeTps,
@@ -715,8 +721,13 @@ function createMonitor(options) {
           buffer += decoder.decode(value, { stream: true });
           const frames = buffer.split(/\r?\n\r?\n/);
           buffer = frames.pop() ?? "";
-          for (const frame of frames)
-            handleSseFrame(frame, inflightMap);
+          let applied = false;
+          for (const frame of frames) {
+            if (handleSseFrame(frame, inflightMap))
+              applied = true;
+          }
+          if (applied)
+            publishInflightUpdate();
         }
       } catch {}
       if (eventController === controller)
@@ -768,6 +779,13 @@ function createMonitor(options) {
 
 // service/server.ts
 import http from "node:http";
+function requestPathname(url) {
+  try {
+    return new URL(url ?? "/", "http://127.0.0.1").pathname;
+  } catch {
+    return null;
+  }
+}
 function createServer(monitor, token) {
   return http.createServer((req, res) => {
     const sendJson = (status, body) => {
@@ -778,7 +796,11 @@ function createServer(monitor, token) {
       sendJson(401, {});
       return;
     }
-    const pathname = new URL(req.url ?? "/", "http://127.0.0.1").pathname;
+    const pathname = requestPathname(req.url);
+    if (pathname === null) {
+      sendJson(404, { error: "not found" });
+      return;
+    }
     if (req.method === "GET" && pathname === "/health") {
       sendJson(200, { status: "ok" });
       return;
