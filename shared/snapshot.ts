@@ -25,9 +25,6 @@ export type Hardware = {
     utilPercent: number | null; memUsedBytes: number | null; memTotalBytes: number | null;
     tempC: number | null; fanPercent: number | null;
   } | null;
-  ramUsedBytes: number | null;
-  ramTotalBytes: number | null;
-  cpuAveragePercent: number | null;
 };
 
 export type Snapshot = {

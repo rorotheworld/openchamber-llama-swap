@@ -163,8 +163,7 @@ test('refresh with no running models returns hardware and does not call upstream
     [`${base}/v1/models`]: () => json({ data: [{ status: { value: 'unloaded' } }] }),
     [`${base}/api/metrics/activity?limit=25`]: () => json({ data: [] }),
     [`${base}/api/performance`]: () => json({ series: [
-      { device: 'system', metric: 'mem.used', v: [512] },
-      { device: 'system', metric: 'mem.total', v: [1024] },
+      { device: 'pci:0', metric: 'gpu.util', v: [10, 20] },
     ], waitingForModel: [] }),
   };
   const fetchImpl = (async (input: RequestInfo | URL) => {
@@ -179,7 +178,7 @@ test('refresh with no running models returns hardware and does not call upstream
   expect(s.running).toEqual([]);
   expect(s.models).toEqual({ loaded: 0, total: 1 });
   expect(s.throughput).toEqual({ source: 'none', decodeTps: null, promptTps: null, processing: null, deferred: null });
-  expect(s.hardware?.ramUsedBytes).toBe(512);
+  expect(s.hardware?.gpu?.utilPercent).toBe(20);
   expect(requested.some((url) => url.endsWith('/metrics'))).toBe(false);
 });
 
@@ -478,7 +477,7 @@ test('failed performance fetch retries on the next refresh', async () => {
     if (url === `${base}/api/performance`) {
       performanceCalls += 1;
       if (performanceCalls === 1) return text('fail', 500);
-      return json({ series: [{ device: 'system', metric: 'mem.used', v: [512] }] });
+      return json({ series: [{ device: 'pci:0', metric: 'gpu.util', v: [5, 25] }] });
     }
     throw new Error(`unexpected url ${url}`);
   }) as typeof fetch;
@@ -489,7 +488,7 @@ test('failed performance fetch retries on the next refresh', async () => {
   expect(performanceCalls).toBe(1);
   const second = await monitor.refresh(3000);
   expect(performanceCalls).toBe(2);
-  expect(second.hardware?.ramUsedBytes).toBe(512);
+  expect(second.hardware?.gpu?.utilPercent).toBe(25);
 });
 
 test('applying an SSE inflight event publishes without waiting for a poll tick', async () => {

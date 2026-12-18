@@ -13,27 +13,20 @@ export type HardwareTileValues = {
   vram: string;
   temp: string;
   fan: string;
-  cpu: string;
-  ram: string;
 };
 
-// Turn the latest hardware sample into the strings shown in the tile grid.
+// Turn the latest GPU sample into the strings shown in the tile grid.
 export function hardwareTileValues(hardware: Hardware | null): HardwareTileValues | null {
-  if (!hardware) return null;
+  if (!hardware || !hardware.gpu) return null;
   const gpu = hardware.gpu;
   return {
-    gpu: gpu && gpu.utilPercent !== null ? `${gpu.utilPercent.toFixed(1)}%` : '-',
+    gpu: gpu.utilPercent !== null ? `${gpu.utilPercent.toFixed(1)}%` : '-',
     vram:
-      gpu && gpu.memUsedBytes !== null && gpu.memTotalBytes !== null
+      gpu.memUsedBytes !== null && gpu.memTotalBytes !== null
         ? `${formatBytes(gpu.memUsedBytes)} / ${formatBytes(gpu.memTotalBytes)}`
         : '-',
-    temp: gpu && gpu.tempC !== null ? `${Math.round(gpu.tempC)} C` : '-',
-    fan: gpu && gpu.fanPercent !== null ? `${Math.round(gpu.fanPercent)}%` : '-',
-    cpu: hardware.cpuAveragePercent !== null ? `${hardware.cpuAveragePercent.toFixed(1)}%` : '-',
-    ram:
-      hardware.ramUsedBytes !== null && hardware.ramTotalBytes !== null
-        ? `${formatBytes(hardware.ramUsedBytes)} / ${formatBytes(hardware.ramTotalBytes)}`
-        : '-',
+    temp: gpu.tempC !== null ? `${Math.round(gpu.tempC)} C` : '-',
+    fan: gpu.fanPercent !== null ? `${Math.round(gpu.fanPercent)}%` : '-',
   };
 }
 

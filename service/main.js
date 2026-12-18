@@ -428,11 +428,6 @@ function reducePerformance(payload) {
     const value = series.v[series.v.length - 1];
     return typeof value === "number" && Number.isFinite(value) ? value : null;
   };
-  const cpuValues = entries.filter((entry) => entry.metric === "cpu.util").map((entry) => {
-    const value = entry.v[entry.v.length - 1];
-    return typeof value === "number" && Number.isFinite(value) ? value : null;
-  }).filter((value) => value !== null);
-  const cpuAveragePercent = cpuValues.length > 0 ? cpuValues.reduce((sum, value) => sum + value, 0) / cpuValues.length : null;
   const gpuDevice = entries.find((entry) => entry.metric === "gpu.util")?.device ?? entries.find((entry) => entry.metric.startsWith("gpu."))?.device ?? null;
   const gpu = gpuDevice ? {
     utilPercent: latest("gpu.util", gpuDevice),
@@ -442,15 +437,7 @@ function reducePerformance(payload) {
     fanPercent: latest("gpu.fan", gpuDevice)
   } : null;
   const waiting = Array.isArray(payload.waitingForModel) ? payload.waitingForModel.length : 0;
-  return {
-    waiting,
-    hardware: {
-      gpu,
-      ramUsedBytes: latest("mem.used", "system"),
-      ramTotalBytes: latest("mem.total", "system"),
-      cpuAveragePercent
-    }
-  };
+  return { waiting, hardware: { gpu } };
 }
 
 // service/monitor.ts

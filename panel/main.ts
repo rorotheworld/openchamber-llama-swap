@@ -155,23 +155,14 @@ throughputCard.append(totalsRow);
 dashboard.append(throughputCard);
 
 const hardwareCard = el('section', 'card');
-hardwareCard.append(el('h2', '', 'Hardware'));
-const hardwareEmpty = el('div', 'empty', 'Hardware data unavailable');
+hardwareCard.append(el('h2', '', 'GPU'));
+const hardwareEmpty = el('div', 'empty', 'GPU data unavailable');
 const hardwareTiles = el('div', 'tiles');
 const gpuTile = makeTile('GPU');
 const vramTile = makeTile('VRAM');
 const tempTile = makeTile('GPU temp');
 const fanTile = makeTile('GPU fan');
-const cpuTile = makeTile('CPU');
-const ramTile = makeTile('RAM');
-hardwareTiles.append(
-  gpuTile.root,
-  vramTile.root,
-  tempTile.root,
-  fanTile.root,
-  cpuTile.root,
-  ramTile.root,
-);
+hardwareTiles.append(gpuTile.root, vramTile.root, tempTile.root, fanTile.root);
 hardwareCard.append(hardwareTiles, hardwareEmpty);
 dashboard.append(hardwareCard);
 
@@ -223,8 +214,6 @@ function renderHardware(snapshot: Snapshot): void {
   vramTile.value.textContent = values.vram;
   tempTile.value.textContent = values.temp;
   fanTile.value.textContent = values.fan;
-  cpuTile.value.textContent = values.cpu;
-  ramTile.value.textContent = values.ram;
 }
 
 function renderRecent(recent: RecentRequest[]): void {

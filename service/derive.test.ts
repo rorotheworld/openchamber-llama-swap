@@ -141,12 +141,11 @@ test('reducePerformance takes latest series values and counts waiting models', (
     waiting: 2,
     hardware: {
       gpu: { utilPercent: 15, memUsedBytes: 200, memTotalBytes: 600, tempC: 45, fanPercent: 25 },
-      ramUsedBytes: 2048, ramTotalBytes: 4096, cpuAveragePercent: 30,
     },
   });
   expect(reducePerformance({ series: [] })).toEqual({
     waiting: 0,
-    hardware: { gpu: null, ramUsedBytes: null, ramTotalBytes: null, cpuAveragePercent: null },
+    hardware: { gpu: null },
   });
   expect(reducePerformance({})).toBeNull();
 });

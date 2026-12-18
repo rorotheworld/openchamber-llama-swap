@@ -98,13 +98,6 @@ export function isSnapshotValue(value: unknown): value is Snapshot {
     ) {
       return false;
     }
-    if (
-      !isNumberOrNull(hardware.ramUsedBytes) ||
-      !isNumberOrNull(hardware.ramTotalBytes) ||
-      !isNumberOrNull(hardware.cpuAveragePercent)
-    ) {
-      return false;
-    }
   }
 
   if (!Array.isArray(value.recent)) return false;
