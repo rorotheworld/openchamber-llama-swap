@@ -303,29 +303,52 @@ function toInflightRecord(raw, nowMs) {
     respBytes: asNonNegativeNumber(raw.resp_bytes)
   };
 }
+function sameInflightRecord(a, b) {
+  return a.id === b.id && a.model === b.model && a.method === b.method && a.path === b.path && a.startedAt === b.startedAt && a.respBytes === b.respBytes;
+}
 function applyInflightEvent(map, payload, nowMs) {
   if (!isObject(payload))
-    return;
+    return false;
   if (payload.operation === "snapshot") {
-    map.clear();
+    const next = new Map;
     if (Array.isArray(payload.requests)) {
       for (const raw of payload.requests) {
         const record = toInflightRecord(raw, nowMs);
         if (record)
-          map.set(record.id, record);
+          next.set(record.id, record);
       }
     }
-    return;
+    if (next.size === map.size) {
+      let same = true;
+      for (const [id, record] of next) {
+        const current = map.get(id);
+        if (!current || !sameInflightRecord(current, record)) {
+          same = false;
+          break;
+        }
+      }
+      if (same)
+        return false;
+    }
+    map.clear();
+    for (const [id, record] of next)
+      map.set(id, record);
+    return true;
   }
   if (payload.operation === "upsert") {
     const record = toInflightRecord(payload.request, nowMs);
-    if (record)
-      map.set(record.id, record);
-    return;
+    if (!record)
+      return false;
+    const current = map.get(record.id);
+    if (current && sameInflightRecord(current, record))
+      return false;
+    map.set(record.id, record);
+    return true;
   }
   if (payload.operation === "remove" && typeof payload.id === "string") {
-    map.delete(payload.id);
+    return map.delete(payload.id);
   }
+  return false;
 }
 function toInflightViews(map, nowMs) {
   return [...map.values()].sort((a, b) => a.startedAt - b.startedAt).map((record) => ({
@@ -507,8 +530,7 @@ function handleSseFrame(frame, inflightMap) {
   } catch {
     return false;
   }
-  applyInflightEvent(inflightMap, inner, Date.now());
-  return true;
+  return applyInflightEvent(inflightMap, inner, Date.now());
 }
 function createMonitor(options) {
   const fetchImpl = options.fetchImpl ?? fetch;
@@ -518,6 +540,7 @@ function createMonitor(options) {
   const inflightMap = new Map;
   let latest = emptySnapshot(Date.now());
   let lastEmitted = "";
+  let lastPublishedPolledAt = 0;
   let cachedHardware = null;
   let cachedWaiting = 0;
   let lastHardwareAt = null;
@@ -555,15 +578,18 @@ function createMonitor(options) {
   function publish(snapshot) {
     if (stopped)
       return;
-    latest = snapshot;
-    const serialized = JSON.stringify(snapshot);
+    const polledAt = Math.max(snapshot.polledAt, lastPublishedPolledAt);
+    const next = polledAt === snapshot.polledAt ? snapshot : { ...snapshot, polledAt };
+    lastPublishedPolledAt = polledAt;
+    latest = next;
+    const serialized = JSON.stringify(next);
     if (serialized === lastEmitted)
       return;
     lastEmitted = serialized;
     if (!options.onUpdate)
       return;
     try {
-      options.onUpdate(snapshot);
+      options.onUpdate(next);
     } catch {}
   }
   function publishInflightUpdate() {
@@ -786,8 +812,8 @@ function requestPathname(url) {
     return null;
   }
 }
-function createServer(monitor, token) {
-  return http.createServer((req, res) => {
+function createRequestHandler(monitor, token) {
+  return (req, res) => {
     const sendJson = (status, body) => {
       res.writeHead(status, { "Content-Type": "application/json" });
       res.end(JSON.stringify(body));
@@ -810,7 +836,10 @@ function createServer(monitor, token) {
       return;
     }
     sendJson(404, { error: "not found" });
-  });
+  };
+}
+function createServer(monitor, token) {
+  return http.createServer(createRequestHandler(monitor, token));
 }
 
 // service/main.ts
