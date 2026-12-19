@@ -125,6 +125,7 @@ test('combineMetrics sums co-resident models and ignores nulls', () => {
 test('reducePerformance takes latest series values and counts waiting models', () => {
   const payload = {
     waitingForModel: [{ model: 'a' }, { model: 'b' }],
+    devices: [{ id: 'pci:0', kind: 'gpu', name: 'AMD Radeon RX 6700 XT' }],
     series: [
       { device: 'system', metric: 'mem.used', v: [1, 2048] },
       { device: 'system', metric: 'mem.total', v: [1, 4096] },
@@ -140,7 +141,10 @@ test('reducePerformance takes latest series values and counts waiting models', (
   expect(reducePerformance(payload)).toEqual({
     waiting: 2,
     hardware: {
-      gpu: { utilPercent: 15, memUsedBytes: 200, memTotalBytes: 600, tempC: 45, fanPercent: 25 },
+      gpu: {
+        name: 'AMD Radeon RX 6700 XT',
+        utilPercent: 15, memUsedBytes: 200, memTotalBytes: 600, tempC: 45, fanPercent: 25,
+      },
     },
   });
   expect(reducePerformance({ series: [] })).toEqual({

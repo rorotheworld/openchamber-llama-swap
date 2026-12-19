@@ -22,6 +22,7 @@ export type RecentRequest = {
 
 export type Hardware = {
   gpu: {
+    name: string | null;
     utilPercent: number | null; memUsedBytes: number | null; memTotalBytes: number | null;
     tempC: number | null; fanPercent: number | null;
   } | null;

@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { formatBytes, formatDuration, formatModelCount, formatRate, hardwareTileValues, serviceErrorCopy, sparklinePoints } from './format';
+import { formatBytes, formatBytesPair, formatDuration, formatModelCount, formatRate, formatRateParts, hardwareTileValues, serviceErrorCopy, sparklineGeometry, sparklinePoints, statusTone } from './format';
 
 test('formats bytes, durations and rates', () => {
   expect(formatBytes(null)).toBe('-');
@@ -28,12 +28,32 @@ test('formats unknown model totals and GPU tiles with fan', () => {
   expect(formatModelCount({ loaded: 1, total: null })).toBe('Models 1/?');
   expect(formatModelCount({ loaded: 1, total: 7 })).toBe('Models 1/7');
   const tiles = hardwareTileValues({
-    gpu: { utilPercent: 15, memUsedBytes: 5 * 1024 ** 3, memTotalBytes: 10 * 1024 ** 3, tempC: 45, fanPercent: 25 },
+    gpu: { name: 'AMD Radeon RX 6700 XT', utilPercent: 15, memUsedBytes: 5 * 1024 ** 3, memTotalBytes: 10 * 1024 ** 3, tempC: 45, fanPercent: 25 },
   });
   expect(tiles?.gpu).toBe('15.0%');
   expect(tiles?.fan).toBe('25%');
   expect(tiles?.temp).toBe('45 C');
-  expect(tiles?.vram).toBe('5.0 GB / 10.0 GB');
+  expect(tiles?.vram).toBe('5.0 / 10.0 GB');
+  expect(tiles?.vramPercent).toBe(50);
   expect(hardwareTileValues(null)).toBeNull();
   expect(hardwareTileValues({ gpu: null })).toBeNull();
+});
+
+test('formats rate parts, compact byte pairs, status tones and chart geometry', () => {
+  expect(formatRateParts(93.26)).toEqual({ value: '93.3', unit: 'tok/s' });
+  expect(formatRateParts(null)).toEqual({ value: '-', unit: 'tok/s' });
+  expect(formatBytesPair(5 * 1024 ** 3, 10 * 1024 ** 3)).toBe('5.0 / 10.0 GB');
+  expect(formatBytesPair(512, 1024)).toBe('0.5 / 1.0 KB');
+  expect(formatBytesPair(null, 1024)).toBe('-');
+  expect(formatBytesPair(1, 0)).toBe('-');
+  expect(statusTone(200)).toBe('ok');
+  expect(statusTone(429)).toBe('warn');
+  expect(statusTone(500)).toBe('error');
+  expect(statusTone(0)).toBe('neutral');
+  const geometry = sparklineGeometry([0, 10], 100, 20);
+  expect(geometry.line).toBe('0,20 100,0');
+  expect(geometry.end).toEqual({ x: 100, y: 0 });
+  expect(geometry.area).toBe('M0,20 L0,20 L100,0 L100,20 Z');
+  expect(sparklineGeometry([], 100, 20)).toEqual({ line: '', area: '', end: null });
+  expect(sparklineGeometry([5], 100, 20).end).toEqual({ x: 50, y: 20 });
 });

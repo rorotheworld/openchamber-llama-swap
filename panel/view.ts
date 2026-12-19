@@ -89,6 +89,7 @@ export function isSnapshotValue(value: unknown): value is Snapshot {
       !(
         hardware.gpu === null ||
         (isRecord(hardware.gpu) &&
+          (hardware.gpu.name === null || typeof hardware.gpu.name === 'string') &&
           isNumberOrNull(hardware.gpu.utilPercent) &&
           isNumberOrNull(hardware.gpu.memUsedBytes) &&
           isNumberOrNull(hardware.gpu.memTotalBytes) &&

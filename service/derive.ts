@@ -261,8 +261,18 @@ export function reducePerformance(payload: unknown): PerformanceSummary | null {
     entries.find((entry) => entry.metric === 'gpu.util')?.device ??
     entries.find((entry) => entry.metric.startsWith('gpu.'))?.device ??
     null;
+  let gpuName: string | null = null;
+  if (gpuDevice && Array.isArray(payload.devices)) {
+    const device = payload.devices.find(
+      (candidate) => isObject(candidate) && asString(candidate.id) === gpuDevice,
+    );
+    if (isObject(device) && typeof device.name === 'string' && device.name !== '') {
+      gpuName = device.name;
+    }
+  }
   const gpu = gpuDevice
     ? {
+        name: gpuName,
         utilPercent: latest('gpu.util', gpuDevice),
         memUsedBytes: latest('gpu.mem.used', gpuDevice),
         memTotalBytes: latest('gpu.mem.total', gpuDevice),

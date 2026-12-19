@@ -6,8 +6,10 @@ import {
   formatDuration,
   formatModelCount,
   formatRate,
+  formatRateParts,
   hardwareTileValues,
-  sparklinePoints,
+  sparklineGeometry,
+  statusTone,
 } from './format';
 import {
   isSnapshotValue,
@@ -34,23 +36,8 @@ function el<K extends keyof HTMLElementTagNameMap>(
   return node;
 }
 
-type Tile = {
-  root: HTMLDivElement;
-  value: HTMLDivElement;
-  sub: HTMLDivElement | null;
-};
-
-function makeTile(labelText: string, withSub = false): Tile {
-  const tileRoot = el('div', 'tile');
-  const label = el('div', 'tile-label', labelText);
-  const value = el('div', 'tile-value', '-');
-  tileRoot.append(label, value);
-  let sub: HTMLDivElement | null = null;
-  if (withSub) {
-    sub = el('div', 'tile-sub', '');
-    tileRoot.append(sub);
-  }
-  return { root: tileRoot, value, sub };
+function svgEl(tag: string): SVGElement {
+  return document.createElementNS('http://www.w3.org/2000/svg', tag);
 }
 
 function formatTime(timestamp: string): string {
@@ -90,60 +77,116 @@ const errorLine = el('div', 'error-line');
 errorLine.hidden = true;
 dashboard.append(errorLine);
 
-const header = el('div', 'header');
-const titleWrap = el('div', 'title');
-const stateDot = el('span', 'state-dot');
-const titleText = el('span', '', 'llama-swap');
-titleWrap.append(stateDot, titleText);
-const modelsText = el('div', 'summary', 'Models 0/0');
-header.append(titleWrap, modelsText);
-dashboard.append(header);
+const topline = el('div', 'topline');
+const brand = el('div', 'brand');
+const stateDot = el('span', 'dot idle');
+const brandText = el('span', '', 'llama-swap');
+const brandVersion = el('span', 'muted mono', '');
+brand.append(stateDot, brandText, brandVersion);
+const modelsText = el('span', 'meta', 'Models 0/0');
+topline.append(brand, modelsText);
+dashboard.append(topline);
 
-const runningLine = el('div', 'summary', 'No model loaded');
-dashboard.append(runningLine);
+const hero = el('div', 'hero');
+const heroTitle = el('div', 'hero-title', 'No model loaded');
+const heroSub = el('div', 'subline', '');
+hero.append(heroTitle, heroSub);
+dashboard.append(hero);
 
-const liveCard = el('section', 'card');
-liveCard.append(el('h2', '', 'Live now'));
+const liveStrip = el('section', 'strip');
+const liveMain = el('div', 'live-main');
+const liveIdle = el('span', 'strip-left');
+const liveIdleDot = el('span', 'dot idle');
+const liveEmpty = el('span', '', 'Nothing in flight');
+liveIdle.append(liveIdleDot, liveEmpty);
 const liveList = el('div', 'live-list');
-const liveEmpty = el('div', 'empty', 'Nothing in flight');
-const waitingLine = el('div', 'summary', '');
-waitingLine.hidden = true;
-liveCard.append(liveList, liveEmpty, waitingLine);
-dashboard.append(liveCard);
+liveList.hidden = true;
+liveMain.append(liveIdle, liveList);
+const waitingPill = el('span', 'pill warn', '');
+waitingPill.hidden = true;
+liveStrip.append(liveMain, waitingPill);
+dashboard.append(liveStrip);
 
 const throughputCard = el('section', 'card');
-throughputCard.append(el('h2', '', 'Throughput'));
-const throughputTiles = el('div', 'tiles');
-const decodeTile = makeTile('Decode', true);
-const promptTile = makeTile('Prompt', true);
-const processingTile = makeTile('Processing');
-const deferredTile = makeTile('Deferred');
-throughputTiles.append(
-  decodeTile.root,
-  promptTile.root,
-  processingTile.root,
-  deferredTile.root,
-);
-throughputCard.append(throughputTiles);
+const throughputHead = el('div', 'sechead');
+const sourcePill = el('span', 'pill', '');
+throughputHead.append(el('h2', '', 'Throughput'), sourcePill);
+throughputCard.append(throughputHead);
 
-const sparkSvg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-sparkSvg.setAttribute('class', 'sparkline');
-sparkSvg.setAttribute('viewBox', '0 0 240 36');
+const metricRow = el('div', 'metric-row');
+const metricMain = el('div', 'metric-main');
+const decodeLine = el('div', 'big-line');
+const decodeValue = el('span', 'big', '-');
+const decodeUnit = el('span', 'unit', 'tok/s');
+decodeLine.append(decodeValue, decodeUnit);
+metricMain.append(decodeLine, el('div', 'label', 'Decode tok/s'));
+
+const metricSide = el('div', 'metric-side');
+const promptLine = el('div', 'mid-line');
+const promptValue = el('span', 'mid', '-');
+const promptUnit = el('span', 'unit', 'tok/s');
+promptLine.append(promptValue, promptUnit);
+metricSide.append(promptLine, el('div', 'label', 'Prompt'));
+metricRow.append(metricMain, metricSide);
+throughputCard.append(metricRow);
+
+const chartBox = el('div', 'chart');
+const sparkSvg = svgEl('svg');
+sparkSvg.setAttribute('class', 'spark-svg');
+sparkSvg.setAttribute('viewBox', '0 0 300 54');
 sparkSvg.setAttribute('preserveAspectRatio', 'none');
 sparkSvg.style.display = 'none';
-const sparkLine = document.createElementNS('http://www.w3.org/2000/svg', 'polyline');
-sparkLine.setAttribute('fill', 'none');
-sparkLine.setAttribute('stroke', 'currentColor');
-sparkLine.setAttribute('stroke-width', '1.5');
-sparkLine.setAttribute('vector-effect', 'non-scaling-stroke');
+const sparkDefs = svgEl('defs');
+const sparkGradient = svgEl('linearGradient');
+sparkGradient.setAttribute('id', 'sparkFill');
+sparkGradient.setAttribute('x1', '0');
+sparkGradient.setAttribute('y1', '0');
+sparkGradient.setAttribute('x2', '0');
+sparkGradient.setAttribute('y2', '1');
+const sparkStopTop = svgEl('stop');
+sparkStopTop.setAttribute('offset', '0');
+sparkStopTop.setAttribute('class', 'spark-stop');
+sparkStopTop.setAttribute('stop-opacity', '0.24');
+const sparkStopBottom = svgEl('stop');
+sparkStopBottom.setAttribute('offset', '1');
+sparkStopBottom.setAttribute('class', 'spark-stop');
+sparkStopBottom.setAttribute('stop-opacity', '0');
+sparkGradient.append(sparkStopTop, sparkStopBottom);
+sparkDefs.append(sparkGradient);
+const sparkArea = svgEl('path');
+sparkArea.setAttribute('class', 'spark-area');
+sparkArea.setAttribute('d', '');
+const sparkLine = svgEl('polyline');
+sparkLine.setAttribute('class', 'spark-line');
 sparkLine.setAttribute('points', '');
-sparkSvg.append(sparkLine);
-throughputCard.append(sparkSvg);
+const sparkDot = svgEl('circle');
+sparkDot.setAttribute('class', 'spark-dot');
+sparkDot.setAttribute('r', '2.6');
+sparkDot.setAttribute('display', 'none');
+sparkSvg.append(sparkDefs, sparkArea, sparkLine, sparkDot);
+const chartEmpty = el('div', 'chart-empty', 'No decode samples yet');
+chartBox.append(sparkSvg, chartEmpty);
+const chartMeta = el('div', 'chart-meta');
+const chartMetaLeft = el('span', '', 'Recent decode tok/s');
+const chartMetaRight = el('span', '', '');
+chartMeta.append(chartMetaLeft, chartMetaRight);
+chartBox.append(chartMeta);
+throughputCard.append(chartBox);
+
+const miniMeta = el('div', 'mini-meta');
+const processingMeta = el('span');
+const processingValue = el('b', '', '-');
+processingMeta.append('Processing ', processingValue);
+const deferredMeta = el('span');
+const deferredValue = el('b', '', '-');
+deferredMeta.append('Deferred ', deferredValue);
+miniMeta.append(processingMeta, deferredMeta);
+throughputCard.append(miniMeta);
 
 const totalsRow = el('div', 'totals');
-const totalInValue = el('span', 'mono', '0');
-const totalOutValue = el('span', 'mono', '0');
-const totalCacheValue = el('span', 'mono', '0');
+const totalInValue = el('b', '', '0');
+const totalOutValue = el('b', '', '0');
+const totalCacheValue = el('b', '', '0');
 const totalIn = el('span');
 totalIn.append('In ', totalInValue);
 const totalOut = el('span');
@@ -155,32 +198,47 @@ throughputCard.append(totalsRow);
 dashboard.append(throughputCard);
 
 const hardwareCard = el('section', 'card');
-hardwareCard.append(el('h2', '', 'GPU'));
+const hardwareHead = el('div', 'sechead');
+const gpuName = el('span', 'muted small', '');
+gpuName.hidden = true;
+hardwareHead.append(el('h2', '', 'GPU'), gpuName);
 const hardwareEmpty = el('div', 'empty', 'GPU data unavailable');
-const hardwareTiles = el('div', 'tiles');
-const gpuTile = makeTile('GPU');
-const vramTile = makeTile('VRAM');
-const tempTile = makeTile('GPU temp');
-const fanTile = makeTile('GPU fan');
-hardwareTiles.append(gpuTile.root, vramTile.root, tempTile.root, fanTile.root);
-hardwareCard.append(hardwareTiles, hardwareEmpty);
+hardwareEmpty.hidden = true;
+const hardwareBody = el('div', 'gpu-body');
+const gpuTop = el('div', 'gpu-top');
+const gpuUtilBlock = el('div');
+const gpuUtil = el('div', 'big2', '-');
+gpuUtilBlock.append(gpuUtil, el('div', 'label', 'Utilization'));
+const vramBlock = el('div', 'vram');
+const vramLine = el('div', 'vram-line');
+const vramValue = el('span', 'v mono', '-');
+vramLine.append(el('span', 'label', 'VRAM'), vramValue);
+const vramBar = el('div', 'bar');
+const vramBarFill = el('span');
+vramBarFill.style.width = '0%';
+vramBar.append(vramBarFill);
+vramBlock.append(vramLine, vramBar);
+gpuTop.append(gpuUtilBlock, vramBlock);
+const chips = el('div', 'chips');
+const tempChip = el('span', 'chip');
+const tempChipValue = el('b', '', '-');
+tempChip.append('Temp ', tempChipValue);
+const fanChip = el('span', 'chip');
+const fanChipValue = el('b', '', '-');
+fanChip.append('Fan ', fanChipValue);
+chips.append(tempChip, fanChip);
+hardwareBody.append(gpuTop, chips);
+hardwareCard.append(hardwareHead, hardwareEmpty, hardwareBody);
 dashboard.append(hardwareCard);
 
 const recentCard = el('section', 'card');
-recentCard.append(el('h2', '', 'Recent requests'));
-const recentWrap = el('div', 'recent-wrap');
-const recentTable = el('table', 'recent');
-const recentHead = el('thead');
-const headRow = el('tr');
-for (const label of ['Time', 'Model', 'Task', 'Tokens', 'tok/s', 'Duration', 'Status']) {
-  headRow.append(el('th', '', label));
-}
-recentHead.append(headRow);
-const recentBody = el('tbody');
-recentTable.append(recentHead, recentBody);
-recentWrap.append(recentTable);
+const recentHead = el('div', 'sechead');
+const recentCount = el('span', 'muted small', '');
+recentCount.hidden = true;
+recentHead.append(el('h2', '', 'Recent requests'), recentCount);
+const recentList = el('div', 'req-list');
 const recentEmpty = el('div', 'empty', 'No requests yet');
-recentCard.append(recentWrap, recentEmpty);
+recentCard.append(recentHead, recentList, recentEmpty);
 dashboard.append(recentCard);
 
 root.append(loadingView, errorView, dashboard);
@@ -200,69 +258,13 @@ function showUnavailable(code?: string): void {
   showUnavailableView(surfaces, code);
 }
 
-function renderHardware(snapshot: Snapshot): void {
-  const values = hardwareTileValues(snapshot.hardware);
-  if (!values) {
-    hardwareEmpty.hidden = false;
-    hardwareTiles.hidden = true;
-    return;
-  }
-
-  hardwareEmpty.hidden = true;
-  hardwareTiles.hidden = false;
-  gpuTile.value.textContent = values.gpu;
-  vramTile.value.textContent = values.vram;
-  tempTile.value.textContent = values.temp;
-  fanTile.value.textContent = values.fan;
-}
-
-function renderRecent(recent: RecentRequest[]): void {
-  recentBody.replaceChildren();
-  const rows = recent.slice(0, 12);
-  for (const item of rows) {
-    const row = el('tr');
-    const cells = [
-      formatTime(item.timestamp),
-      item.model || '-',
-      item.task || '-',
-      `${item.inputTokens} -> ${item.outputTokens}`,
-      formatRate(item.decodeTps),
-      formatDuration(item.durationMs),
-      item.status ? String(item.status) : '-',
-    ];
-    for (const text of cells) row.append(el('td', '', text));
-    recentBody.append(row);
-  }
-  recentWrap.hidden = rows.length === 0;
-  recentEmpty.hidden = rows.length > 0;
-}
-
-function renderSnapshot(snapshot: Snapshot): void {
-  if (!shouldApplySnapshot(lastRenderedPolledAt, snapshot.polledAt)) return;
-  lastRenderedPolledAt = snapshot.polledAt;
-  showDashboardView(surfaces);
-
-  if (snapshot.ok) {
-    stateDot.className = 'state-dot ok';
-    titleText.textContent = snapshot.version ? `llama-swap ${snapshot.version}` : 'llama-swap';
-  } else {
-    stateDot.className = 'state-dot error';
-    titleText.textContent = 'llama-swap unreachable';
-  }
-
-  const message = snapshot.error ?? (snapshot.ok ? '' : 'llama-swap is not reachable');
-  errorLine.hidden = message === '';
-  errorLine.textContent = message;
-
-  modelsText.textContent = formatModelCount(snapshot.models);
-  runningLine.textContent =
-    snapshot.running.length > 0
-      ? `Running: ${snapshot.running
-          .map((item) => (item.state ? `${item.model} (${item.state})` : item.model))
-          .join(', ')}`
-      : 'No model loaded';
-
+function renderLive(snapshot: Snapshot): void {
+  const active = snapshot.inflight.length > 0;
+  liveStrip.className = active ? 'strip active' : 'strip';
+  liveIdle.hidden = active;
+  liveList.hidden = !active;
   liveList.replaceChildren();
+
   for (const item of snapshot.inflight) {
     const row = el('div', 'live-row');
     row.append(
@@ -273,33 +275,140 @@ function renderSnapshot(snapshot: Snapshot): void {
     );
     liveList.append(row);
   }
-  liveEmpty.hidden = snapshot.inflight.length > 0;
-  waitingLine.hidden = snapshot.waiting <= 0;
-  if (snapshot.waiting > 0) waitingLine.textContent = `${snapshot.waiting} waiting`;
 
-  const sourceLabel =
-    snapshot.throughput.source === 'metrics'
-      ? 'Live'
-      : snapshot.throughput.source === 'activity'
-        ? 'Last request'
-        : 'No data';
-  decodeTile.value.textContent = formatRate(snapshot.throughput.decodeTps);
-  promptTile.value.textContent = formatRate(snapshot.throughput.promptTps);
-  if (decodeTile.sub) decodeTile.sub.textContent = sourceLabel;
-  if (promptTile.sub) promptTile.sub.textContent = sourceLabel;
-  processingTile.value.textContent =
+  waitingPill.hidden = snapshot.waiting <= 0;
+  waitingPill.textContent = snapshot.waiting > 0 ? `${snapshot.waiting} waiting` : '';
+}
+
+function renderThroughput(snapshot: Snapshot): void {
+  const source = snapshot.throughput.source;
+  sourcePill.textContent =
+    source === 'metrics' ? 'Live' : source === 'activity' ? 'Last request' : 'No data';
+  sourcePill.className = source === 'metrics' ? 'pill ok' : 'pill';
+
+  const decode = formatRateParts(snapshot.throughput.decodeTps);
+  decodeValue.textContent = decode.value;
+  decodeUnit.textContent = decode.unit;
+  decodeUnit.hidden = decode.value === '-';
+
+  const prompt = formatRateParts(snapshot.throughput.promptTps);
+  promptValue.textContent = prompt.value;
+  promptUnit.textContent = prompt.unit;
+  promptUnit.hidden = prompt.value === '-';
+
+  processingValue.textContent =
     snapshot.throughput.processing === null ? '-' : String(snapshot.throughput.processing);
-  deferredTile.value.textContent =
+  deferredValue.textContent =
     snapshot.throughput.deferred === null ? '-' : String(snapshot.throughput.deferred);
 
-  const points = sparklinePoints(snapshot.sparkline, 240, 36);
-  sparkLine.setAttribute('points', points);
-  sparkSvg.style.display = points ? 'block' : 'none';
+  const geometry = sparklineGeometry(snapshot.sparkline, 296, 48);
+  const hasSamples = snapshot.sparkline.length > 0;
+  sparkSvg.style.display = hasSamples ? 'block' : 'none';
+  chartEmpty.hidden = hasSamples;
+  sparkArea.setAttribute('d', geometry.area);
+  sparkLine.setAttribute('points', geometry.line);
+  if (geometry.end) {
+    sparkDot.setAttribute('cx', String(geometry.end.x));
+    sparkDot.setAttribute('cy', String(geometry.end.y));
+    sparkDot.removeAttribute('display');
+  } else {
+    sparkDot.setAttribute('display', 'none');
+  }
+  chartMetaRight.textContent = hasSamples
+    ? `${snapshot.sparkline.length} sample${snapshot.sparkline.length === 1 ? '' : 's'}`
+    : '';
 
   totalInValue.textContent = numberFormat.format(snapshot.totals.input);
   totalOutValue.textContent = numberFormat.format(snapshot.totals.output);
   totalCacheValue.textContent = numberFormat.format(snapshot.totals.cache);
+}
 
+function renderHardware(snapshot: Snapshot): void {
+  const values = hardwareTileValues(snapshot.hardware);
+  const name = snapshot.hardware?.gpu?.name?.trim() ?? '';
+  gpuName.textContent = name;
+  gpuName.hidden = name === '';
+
+  if (!values) {
+    hardwareEmpty.hidden = false;
+    hardwareBody.hidden = true;
+    return;
+  }
+
+  hardwareEmpty.hidden = true;
+  hardwareBody.hidden = false;
+  gpuUtil.textContent = values.gpu;
+  vramValue.textContent = values.vram;
+  vramBar.hidden = values.vramPercent === null;
+  vramBarFill.style.width = values.vramPercent !== null ? `${values.vramPercent}%` : '0%';
+  tempChipValue.textContent = values.temp;
+  fanChipValue.textContent = values.fan;
+}
+
+function renderRecent(recent: RecentRequest[]): void {
+  recentList.replaceChildren();
+  const rows = recent.slice(0, 12);
+  for (const item of rows) {
+    const row = el('div', 'req');
+    const top = el('div', 'req-top');
+    top.append(
+      el('span', 'time mono', formatTime(item.timestamp)),
+      el('span', 'model', item.model || '-'),
+    );
+    const tone = statusTone(item.status);
+    top.append(
+      el('span', tone === 'neutral' ? 'pill' : `pill ${tone}`, item.status ? String(item.status) : '-'),
+    );
+    const sub = el('div', 'req-sub');
+    sub.append(
+      el('span', '', `${item.inputTokens} → ${item.outputTokens} tokens`),
+      el('span', '', item.task || '-'),
+      el('span', item.decodeTps !== null ? 'tps' : '', formatRate(item.decodeTps)),
+      el('span', '', formatDuration(item.durationMs)),
+    );
+    row.append(top, sub);
+    recentList.append(row);
+  }
+  recentList.hidden = rows.length === 0;
+  recentEmpty.hidden = rows.length > 0;
+  recentCount.hidden = rows.length === 0;
+  recentCount.textContent = rows.length > 0 ? `${rows.length} shown` : '';
+}
+
+function renderSnapshot(snapshot: Snapshot): void {
+  if (!shouldApplySnapshot(lastRenderedPolledAt, snapshot.polledAt)) return;
+  lastRenderedPolledAt = snapshot.polledAt;
+  showDashboardView(surfaces);
+
+  if (snapshot.ok) {
+    stateDot.className = 'dot ok';
+    brandVersion.hidden = !snapshot.version;
+    brandVersion.textContent = snapshot.version ?? '';
+  } else {
+    stateDot.className = 'dot error';
+    brandVersion.hidden = true;
+    brandVersion.textContent = '';
+  }
+
+  const message = snapshot.error ?? (snapshot.ok ? '' : 'llama-swap is not reachable');
+  errorLine.hidden = message === '';
+  errorLine.textContent = message;
+  modelsText.textContent = formatModelCount(snapshot.models);
+
+  if (!snapshot.ok) {
+    heroTitle.textContent = 'llama-swap unreachable';
+    heroSub.textContent = '';
+  } else if (snapshot.running.length > 0) {
+    heroTitle.textContent = snapshot.running.map((item) => item.model || 'model').join(', ');
+    const states = [...new Set(snapshot.running.map((item) => item.state).filter(Boolean))];
+    heroSub.textContent = states.length > 0 ? `Running · ${states.join(', ')}` : 'Running';
+  } else {
+    heroTitle.textContent = 'No model loaded';
+    heroSub.textContent = snapshot.waiting > 0 ? 'Waiting for a model' : 'Idle';
+  }
+
+  renderLive(snapshot);
+  renderThroughput(snapshot);
   renderHardware(snapshot);
   renderRecent(snapshot.recent);
 }

@@ -94,8 +94,9 @@ test('malformed JSON shapes are rejected as snapshot values', () => {
 });
 
 test('snapshot guard accepts gpu-only hardware shape', () => {
-  const gpu = { utilPercent: 1, memUsedBytes: 2, memTotalBytes: 3, tempC: 4, fanPercent: 5 };
+  const gpu = { name: 'AMD Radeon RX 6700 XT', utilPercent: 1, memUsedBytes: 2, memTotalBytes: 3, tempC: 4, fanPercent: 5 };
   expect(isSnapshotValue({ ...snapshotAt(1), hardware: { gpu } })).toBe(true);
   expect(isSnapshotValue({ ...snapshotAt(1), hardware: { gpu: null } })).toBe(true);
+  expect(isSnapshotValue({ ...snapshotAt(1), hardware: { gpu: { ...gpu, name: null } } })).toBe(true);
   expect(isSnapshotValue({ ...snapshotAt(1), hardware: { gpu: { utilPercent: 1 } } })).toBe(false);
 });
