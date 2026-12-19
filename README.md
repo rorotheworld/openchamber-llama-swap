@@ -24,14 +24,9 @@ An OpenChamber extension for watching the local llama-swap inference service fro
 
 ## Install
 
-In OpenChamber, open **Settings -> Extensions** and add this repository folder or Git URL. Approve the local service when prompted; the service is needed for llama-swap API access and push updates.
+In OpenChamber, open **Settings -> Extensions** and add `https://github.com/rorotheworld/openchamber-llama-swap`, or use the install link below. Approve the local service when prompted; the service is needed for llama-swap API access and push updates.
 
-Install links use an encoded absolute path or repository URL:
-
-```text
-openchamber://extensions/install?path=<encoded-absolute-folder-path>
-openchamber://extensions/install?url=<encoded-repository-url>
-```
+[Install llama-swap Monitor](openchamber://extensions/install?url=https%3A%2F%2Fgithub.com%2Frorotheworld%2Fopenchamber-llama-swap)
 
 After enabling, the llama icon opens the rail panel. The `llama-swap` Work Status section can be shown or hidden from the Work Status section chooser.
 
