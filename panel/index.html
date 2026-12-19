@@ -102,6 +102,11 @@
         background: var(--oc-muted, #888);
       }
 
+      .dot.warn {
+        background: var(--oc-warning, #d29922);
+        box-shadow: 0 0 0 3px color-mix(in srgb, var(--oc-warning, #d29922) 16%, transparent);
+      }
+
       .dot.error {
         background: var(--oc-error, #f85149);
         box-shadow: 0 0 0 3px color-mix(in srgb, var(--oc-error, #f85149) 16%, transparent);
@@ -209,10 +214,6 @@
       .strip.active {
         flex-direction: column;
         align-items: stretch;
-      }
-
-      .strip.active .pill {
-        align-self: flex-end;
       }
 
       .strip-left {
@@ -466,6 +467,31 @@
         font-family: var(--oc-mono, ui-monospace, monospace);
         font-weight: 500;
         font-variant-numeric: tabular-nums;
+      }
+
+      .paused {
+        display: flex;
+        align-items: flex-start;
+        gap: 9px;
+        padding: 8px 9px;
+        border: 1px solid color-mix(in srgb, var(--oc-warning, #d29922) 22%, transparent);
+        border-radius: 7px;
+        background: color-mix(in srgb, var(--oc-warning, #d29922) 6%, transparent);
+      }
+
+      .paused .dot {
+        margin-top: 4px;
+      }
+
+      .paused-title {
+        font-size: 0.76rem;
+        font-weight: 550;
+      }
+
+      .paused-sub {
+        margin-top: 2px;
+        color: var(--oc-muted, #9a9a9a);
+        font-size: 0.69rem;
       }
 
       .req-list {

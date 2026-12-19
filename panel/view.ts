@@ -19,7 +19,12 @@ export function isSnapshotValue(value: unknown): value is Snapshot {
   if (typeof value.ok !== 'boolean' || !isFiniteNumber(value.polledAt)) return false;
   if (value.error !== null && typeof value.error !== 'string') return false;
   if (value.version !== null && typeof value.version !== 'string') return false;
-  if (!isFiniteNumber(value.waiting)) return false;
+  if (
+    !Array.isArray(value.waitingForModel) ||
+    !value.waitingForModel.every((item) => typeof item === 'string')
+  ) {
+    return false;
+  }
 
   if (!isRecord(value.models)) return false;
   if (!isFiniteNumber(value.models.loaded)) return false;
@@ -162,6 +167,14 @@ export function shouldApplySnapshot(
   nextPolledAt: number,
 ): boolean {
   return lastPolledAt === null || nextPolledAt >= lastPolledAt;
+}
+
+// GPU card shows live values unless llama-swap paused its performance monitor.
+export function gpuCardState(
+  snapshot: Pick<Snapshot, 'waitingForModel' | 'hardware'>,
+): 'paused' | 'live' | 'unavailable' {
+  if (snapshot.waitingForModel.length > 0) return 'paused';
+  return snapshot.hardware?.gpu ? 'live' : 'unavailable';
 }
 
 export type InitialLoadPlan =

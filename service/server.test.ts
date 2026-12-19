@@ -6,7 +6,7 @@ import type { Snapshot } from '../shared/snapshot';
 
 const snapshot: Snapshot = {
   ok: true, error: null, polledAt: 123, version: 'v284', running: [],
-  models: { loaded: 0, total: 0 }, waiting: 0, inflight: [],
+  models: { loaded: 0, total: 0 }, waitingForModel: [], inflight: [],
   throughput: { source: 'none', decodeTps: null, promptTps: null, processing: null, deferred: null },
   totals: { input: 0, output: 0, cache: 0 }, sparkline: [], hardware: null, recent: [],
 };

@@ -55,7 +55,7 @@ function emptySnapshot(now: number): Snapshot {
     version: null,
     running: [],
     models: { loaded: 0, total: 0 },
-    waiting: 0,
+    waitingForModel: [],
     inflight: [],
     throughput: noneThroughput(),
     totals: { input: 0, output: 0, cache: 0 },
@@ -132,7 +132,7 @@ export function createMonitor(options: MonitorOptions): Monitor {
   let lastEmitted = '';
   let lastPublishedPolledAt = 0;
   let cachedHardware: Snapshot['hardware'] = null;
-  let cachedWaiting = 0;
+  let cachedWaitingForModel: string[] = [];
   let lastHardwareAt: number | null = null;
 
   let started = false;
@@ -215,7 +215,7 @@ export function createMonitor(options: MonitorOptions): Monitor {
       const summary: PerformanceSummary | null = reducePerformance(perfR.value);
       if (summary) {
         cachedHardware = summary.hardware;
-        cachedWaiting = summary.waiting;
+        cachedWaitingForModel = summary.waitingForModel;
       }
     }
 
@@ -229,7 +229,7 @@ export function createMonitor(options: MonitorOptions): Monitor {
         version: null,
         running: [],
         models: { loaded: 0, total: 0 },
-        waiting: 0,
+        waitingForModel: [],
         inflight: toInflightViews(inflightMap, now),
         throughput: noneThroughput(),
         totals: { input: 0, output: 0, cache: 0 },
@@ -293,7 +293,7 @@ export function createMonitor(options: MonitorOptions): Monitor {
       version,
       running,
       models,
-      waiting: cachedWaiting,
+      waitingForModel: cachedWaitingForModel,
       inflight: toInflightViews(inflightMap, now),
       throughput,
       totals: activity.totals,

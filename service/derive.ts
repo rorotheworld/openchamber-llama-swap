@@ -281,7 +281,9 @@ export function reducePerformance(payload: unknown): PerformanceSummary | null {
       }
     : null;
 
-  const waiting = Array.isArray(payload.waitingForModel) ? payload.waitingForModel.length : 0;
+  const waitingForModel = Array.isArray(payload.waitingForModel)
+    ? payload.waitingForModel.filter((item): item is string => typeof item === 'string')
+    : [];
 
-  return { waiting, hardware: { gpu } };
+  return { waitingForModel, hardware: { gpu } };
 }

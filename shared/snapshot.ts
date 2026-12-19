@@ -35,7 +35,7 @@ export type Snapshot = {
   version: string | null;
   running: RunningModel[];
   models: { loaded: number; total: number | null };
-  waiting: number;
+  waitingForModel: string[];
   inflight: InflightView[];
   throughput: Throughput;
   totals: { input: number; output: number; cache: number };
@@ -60,4 +60,4 @@ export type UpstreamMetrics = {
   processing: number | null; deferred: number | null;
 };
 
-export type PerformanceSummary = { hardware: Hardware; waiting: number };
+export type PerformanceSummary = { hardware: Hardware; waitingForModel: string[] };

@@ -122,9 +122,9 @@ test('combineMetrics sums co-resident models and ignores nulls', () => {
   expect(combineMetrics([a, null])).toEqual(a);
 });
 
-test('reducePerformance takes latest series values and counts waiting models', () => {
+test('reducePerformance takes latest series values and preserves waiting monitor names', () => {
   const payload = {
-    waitingForModel: [{ model: 'a' }, { model: 'b' }],
+    waitingForModel: ['d3dkmt', 'sysmon'],
     devices: [{ id: 'pci:0', kind: 'gpu', name: 'AMD Radeon RX 6700 XT' }],
     series: [
       { device: 'system', metric: 'mem.used', v: [1, 2048] },
@@ -139,7 +139,7 @@ test('reducePerformance takes latest series values and counts waiting models', (
     ],
   };
   expect(reducePerformance(payload)).toEqual({
-    waiting: 2,
+    waitingForModel: ['d3dkmt', 'sysmon'],
     hardware: {
       gpu: {
         name: 'AMD Radeon RX 6700 XT',
@@ -148,7 +148,7 @@ test('reducePerformance takes latest series values and counts waiting models', (
     },
   });
   expect(reducePerformance({ series: [] })).toEqual({
-    waiting: 0,
+    waitingForModel: [],
     hardware: { gpu: null },
   });
   expect(reducePerformance({})).toBeNull();

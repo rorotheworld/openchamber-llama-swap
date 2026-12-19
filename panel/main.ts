@@ -12,6 +12,7 @@ import {
   statusTone,
 } from './format';
 import {
+  gpuCardState,
   isSnapshotValue,
   planInitialError,
   planInitialResponse,
@@ -102,9 +103,7 @@ liveIdle.append(liveIdleDot, liveEmpty);
 const liveList = el('div', 'live-list');
 liveList.hidden = true;
 liveMain.append(liveIdle, liveList);
-const waitingPill = el('span', 'pill warn', '');
-waitingPill.hidden = true;
-liveStrip.append(liveMain, waitingPill);
+liveStrip.append(liveMain);
 dashboard.append(liveStrip);
 
 const throughputCard = el('section', 'card');
@@ -204,6 +203,14 @@ gpuName.hidden = true;
 hardwareHead.append(el('h2', '', 'GPU'), gpuName);
 const hardwareEmpty = el('div', 'empty', 'GPU data unavailable');
 hardwareEmpty.hidden = true;
+const gpuPaused = el('div', 'paused');
+gpuPaused.hidden = true;
+const gpuPausedText = el('div');
+gpuPausedText.append(
+  el('div', 'paused-title', 'GPU monitor paused'),
+  el('div', 'paused-sub', 'Stats resume when a request loads a model.'),
+);
+gpuPaused.append(el('span', 'dot warn'), gpuPausedText);
 const hardwareBody = el('div', 'gpu-body');
 const gpuTop = el('div', 'gpu-top');
 const gpuUtilBlock = el('div');
@@ -228,7 +235,7 @@ const fanChipValue = el('b', '', '-');
 fanChip.append('Fan ', fanChipValue);
 chips.append(tempChip, fanChip);
 hardwareBody.append(gpuTop, chips);
-hardwareCard.append(hardwareHead, hardwareEmpty, hardwareBody);
+hardwareCard.append(hardwareHead, hardwareEmpty, gpuPaused, hardwareBody);
 dashboard.append(hardwareCard);
 
 const recentCard = el('section', 'card');
@@ -275,9 +282,6 @@ function renderLive(snapshot: Snapshot): void {
     );
     liveList.append(row);
   }
-
-  waitingPill.hidden = snapshot.waiting <= 0;
-  waitingPill.textContent = snapshot.waiting > 0 ? `${snapshot.waiting} waiting` : '';
 }
 
 function renderThroughput(snapshot: Snapshot): void {
@@ -324,11 +328,20 @@ function renderThroughput(snapshot: Snapshot): void {
 }
 
 function renderHardware(snapshot: Snapshot): void {
-  const values = hardwareTileValues(snapshot.hardware);
   const name = snapshot.hardware?.gpu?.name?.trim() ?? '';
   gpuName.textContent = name;
   gpuName.hidden = name === '';
 
+  const state = gpuCardState(snapshot);
+  if (state === 'paused') {
+    hardwareEmpty.hidden = true;
+    gpuPaused.hidden = false;
+    hardwareBody.hidden = true;
+    return;
+  }
+  gpuPaused.hidden = true;
+
+  const values = state === 'live' ? hardwareTileValues(snapshot.hardware) : null;
   if (!values) {
     hardwareEmpty.hidden = false;
     hardwareBody.hidden = true;
@@ -404,7 +417,7 @@ function renderSnapshot(snapshot: Snapshot): void {
     heroSub.textContent = states.length > 0 ? `Running · ${states.join(', ')}` : 'Running';
   } else {
     heroTitle.textContent = 'No model loaded';
-    heroSub.textContent = snapshot.waiting > 0 ? 'Waiting for a model' : 'Idle';
+    heroSub.textContent = 'Idle';
   }
 
   renderLive(snapshot);

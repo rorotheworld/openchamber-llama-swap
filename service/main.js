@@ -444,8 +444,8 @@ function reducePerformance(payload) {
     tempC: latest("gpu.temp", gpuDevice),
     fanPercent: latest("gpu.fan", gpuDevice)
   } : null;
-  const waiting = Array.isArray(payload.waitingForModel) ? payload.waitingForModel.length : 0;
-  return { waiting, hardware: { gpu } };
+  const waitingForModel = Array.isArray(payload.waitingForModel) ? payload.waitingForModel.filter((item) => typeof item === "string") : [];
+  return { waitingForModel, hardware: { gpu } };
 }
 
 // service/monitor.ts
@@ -469,7 +469,7 @@ function emptySnapshot(now) {
     version: null,
     running: [],
     models: { loaded: 0, total: 0 },
-    waiting: 0,
+    waitingForModel: [],
     inflight: [],
     throughput: noneThroughput(),
     totals: { input: 0, output: 0, cache: 0 },
@@ -538,7 +538,7 @@ function createMonitor(options) {
   let lastEmitted = "";
   let lastPublishedPolledAt = 0;
   let cachedHardware = null;
-  let cachedWaiting = 0;
+  let cachedWaitingForModel = [];
   let lastHardwareAt = null;
   let started = false;
   let stopped = false;
@@ -609,7 +609,7 @@ function createMonitor(options) {
       const summary = reducePerformance(perfR.value);
       if (summary) {
         cachedHardware = summary.hardware;
-        cachedWaiting = summary.waiting;
+        cachedWaitingForModel = summary.waitingForModel;
       }
     }
     if (!runningR.ok) {
@@ -621,7 +621,7 @@ function createMonitor(options) {
         version: null,
         running: [],
         models: { loaded: 0, total: 0 },
-        waiting: 0,
+        waitingForModel: [],
         inflight: toInflightViews(inflightMap, now),
         throughput: noneThroughput(),
         totals: { input: 0, output: 0, cache: 0 },
@@ -674,7 +674,7 @@ function createMonitor(options) {
       version,
       running,
       models,
-      waiting: cachedWaiting,
+      waitingForModel: cachedWaitingForModel,
       inflight: toInflightViews(inflightMap, now),
       throughput,
       totals: activity.totals,

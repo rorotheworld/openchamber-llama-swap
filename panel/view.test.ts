@@ -1,6 +1,7 @@
 import { expect, test } from 'bun:test';
 import type { Snapshot } from '../shared/snapshot';
 import {
+  gpuCardState,
   isSnapshotValue,
   planInitialError,
   planInitialResponse,
@@ -59,7 +60,7 @@ test('stale snapshots are ignored by polledAt', () => {
 function snapshotAt(polledAt: number): Snapshot {
   return {
     ok: true, error: null, polledAt, version: null, running: [],
-    models: { loaded: 0, total: 0 }, waiting: 0, inflight: [],
+    models: { loaded: 0, total: 0 }, waitingForModel: [], inflight: [],
     throughput: { source: 'none', decodeTps: null, promptTps: null, processing: null, deferred: null },
     totals: { input: 0, output: 0, cache: 0 }, sparkline: [], hardware: null, recent: [],
   };
@@ -99,4 +100,14 @@ test('snapshot guard accepts gpu-only hardware shape', () => {
   expect(isSnapshotValue({ ...snapshotAt(1), hardware: { gpu: null } })).toBe(true);
   expect(isSnapshotValue({ ...snapshotAt(1), hardware: { gpu: { ...gpu, name: null } } })).toBe(true);
   expect(isSnapshotValue({ ...snapshotAt(1), hardware: { gpu: { utilPercent: 1 } } })).toBe(false);
+  expect(isSnapshotValue({ ...snapshotAt(1), waitingForModel: ['d3dkmt'] })).toBe(true);
+  expect(isSnapshotValue({ ...snapshotAt(1), waitingForModel: [1] })).toBe(false);
+});
+
+test('GPU card state pauses cached readings while a monitor waits for a model', () => {
+  const gpu = { name: null, utilPercent: 1, memUsedBytes: 2, memTotalBytes: 3, tempC: 4, fanPercent: 5 };
+  expect(gpuCardState({ waitingForModel: ['d3dkmt'], hardware: { gpu } })).toBe('paused');
+  expect(gpuCardState({ waitingForModel: [], hardware: { gpu } })).toBe('live');
+  expect(gpuCardState({ waitingForModel: [], hardware: { gpu: null } })).toBe('unavailable');
+  expect(gpuCardState({ waitingForModel: [], hardware: null })).toBe('unavailable');
 });
