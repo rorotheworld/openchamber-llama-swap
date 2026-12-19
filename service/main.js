@@ -859,6 +859,182 @@ function createMonitor(options) {
 
 // service/server.ts
 import http from "node:http";
+
+// shared/format.ts
+function formatBytesPair(used, total) {
+  if (used === null || total === null || !Number.isFinite(used) || !Number.isFinite(total) || used < 0 || total <= 0) {
+    return "-";
+  }
+  const max = Math.max(used, total);
+  if (max < 1024)
+    return `${Math.round(used)} / ${Math.round(total)} B`;
+  const units = ["KB", "MB", "GB", "TB"];
+  let usedScaled = used;
+  let totalScaled = total;
+  let unit = units[units.length - 1];
+  for (let index = 0;index < units.length; index += 1) {
+    usedScaled /= 1024;
+    totalScaled /= 1024;
+    unit = units[index];
+    if (Math.max(usedScaled, totalScaled) < 1024 || index === units.length - 1)
+      break;
+  }
+  return `${usedScaled.toFixed(1)} / ${totalScaled.toFixed(1)} ${unit}`;
+}
+
+// service/status.ts
+function capitalize(value) {
+  return value ? `${value[0].toUpperCase()}${value.slice(1)}` : value;
+}
+function modelCountText(models) {
+  const total = models.total === null ? "?" : String(models.total);
+  return `${models.loaded} of ${total} loaded`;
+}
+function rateValue(value) {
+  if (value === null || !Number.isFinite(value))
+    return "-";
+  return `${value.toFixed(1)} tok/s`;
+}
+function gpuRow(snapshot) {
+  if (!snapshot.ok) {
+    return {
+      kind: "line",
+      id: "gpu",
+      label: "GPU",
+      dot: "muted",
+      value: "Unavailable",
+      valueTone: "muted"
+    };
+  }
+  if (snapshot.waitingForModel.length > 0) {
+    return {
+      kind: "line",
+      id: "gpu",
+      label: "GPU",
+      dot: "warning",
+      content: { kind: "text", text: "Paused until a model loads", tone: "warning" },
+      value: "-",
+      valueTone: "muted"
+    };
+  }
+  const gpu = snapshot.hardware?.gpu ?? null;
+  if (!gpu) {
+    return {
+      kind: "line",
+      id: "gpu",
+      label: "GPU",
+      dot: "muted",
+      value: "Unavailable",
+      valueTone: "muted"
+    };
+  }
+  const util = gpu.utilPercent !== null ? `${gpu.utilPercent.toFixed(1)}%` : null;
+  const vram = formatBytesPair(gpu.memUsedBytes, gpu.memTotalBytes);
+  const value = util && vram !== "-" ? `${util} · ${vram}` : util ?? (vram !== "-" ? vram : "-");
+  const vramPercent = gpu.memUsedBytes !== null && gpu.memTotalBytes !== null && gpu.memTotalBytes > 0 ? Math.max(0, Math.min(100, gpu.memUsedBytes / gpu.memTotalBytes * 100)) : null;
+  const row = {
+    kind: "line",
+    id: "gpu",
+    label: "GPU",
+    value
+  };
+  if (vramPercent !== null) {
+    row.content = { kind: "bar", value: Math.round(vramPercent), tone: "accent" };
+  }
+  if (util === null && vram === "-")
+    row.valueTone = "muted";
+  return row;
+}
+function buildStatusView(snapshot) {
+  const rows = [];
+  if (!snapshot.ok) {
+    rows.push({
+      kind: "line",
+      id: "model",
+      label: "Model",
+      dot: "error",
+      value: "Unreachable",
+      valueTone: "error"
+    });
+  } else if (snapshot.running.length > 0) {
+    const states = [...new Set(snapshot.running.map((item) => item.state).filter(Boolean))];
+    const stateText = states.length > 0 ? states.map(capitalize).join(", ") : "Running";
+    rows.push({
+      kind: "line",
+      id: "model",
+      label: "Model",
+      dot: "success",
+      content: {
+        kind: "text",
+        text: `${stateText} · ${modelCountText(snapshot.models)}`
+      },
+      value: snapshot.running.map((item) => item.model || "model").join(", ")
+    });
+  } else {
+    rows.push({
+      kind: "line",
+      id: "model",
+      label: "Model",
+      dot: "muted",
+      content: {
+        kind: "text",
+        text: `Idle · ${modelCountText(snapshot.models)}`
+      },
+      value: "No model loaded",
+      valueTone: "muted"
+    });
+  }
+  const chartValues = snapshot.sparkline.slice(-120);
+  const hasSamples = snapshot.ok && chartValues.length > 0;
+  const throughputRow = {
+    kind: "line",
+    id: "throughput",
+    label: "Throughput",
+    value: hasSamples ? rateValue(snapshot.throughput.decodeTps) : "-"
+  };
+  if (hasSamples) {
+    throughputRow.content = {
+      kind: "chart",
+      values: chartValues,
+      max: Math.max(1, ...chartValues),
+      step: 2,
+      tone: "accent"
+    };
+  }
+  if (throughputRow.value === "-")
+    throughputRow.valueTone = "muted";
+  rows.push(throughputRow);
+  rows.push(gpuRow(snapshot));
+  const chips = [];
+  if (snapshot.inflight.length > 0) {
+    chips.push({ id: "inflight", label: `${snapshot.inflight.length} in flight`, tone: "info" });
+  }
+  if (snapshot.throughput.processing !== null && snapshot.throughput.processing > 0) {
+    chips.push({
+      id: "processing",
+      label: `${snapshot.throughput.processing} processing`,
+      tone: "accent"
+    });
+  }
+  if (snapshot.throughput.deferred !== null && snapshot.throughput.deferred > 0) {
+    chips.push({
+      id: "deferred",
+      label: `${snapshot.throughput.deferred} deferred`,
+      tone: "warning"
+    });
+  }
+  if (chips.length > 0) {
+    rows.push({
+      kind: "line",
+      id: "requests",
+      label: "Requests",
+      content: { kind: "chips", chips }
+    });
+  }
+  return { rows };
+}
+
+// service/server.ts
 function requestPathname(url) {
   try {
     return new URL(url ?? "/", "http://127.0.0.1").pathname;
@@ -887,6 +1063,10 @@ function createRequestHandler(monitor, token) {
     }
     if (req.method === "GET" && pathname === "/snapshot") {
       sendJson(200, monitor.getSnapshot());
+      return;
+    }
+    if (req.method === "GET" && pathname === "/status") {
+      sendJson(200, buildStatusView(monitor.getSnapshot()));
       return;
     }
     sendJson(404, { error: "not found" });

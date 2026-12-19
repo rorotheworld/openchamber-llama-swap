@@ -1,0 +1,168 @@
+import type { GuestStatusChip, GuestStatusView } from '@openchamber/sdk';
+import { formatBytesPair } from '../shared/format';
+import type { Snapshot } from '../shared/snapshot';
+
+function capitalize(value: string): string {
+  return value ? `${value[0].toUpperCase()}${value.slice(1)}` : value;
+}
+
+function modelCountText(models: Snapshot['models']): string {
+  const total = models.total === null ? '?' : String(models.total);
+  return `${models.loaded} of ${total} loaded`;
+}
+
+function rateValue(value: number | null): string {
+  if (value === null || !Number.isFinite(value)) return '-';
+  return `${value.toFixed(1)} tok/s`;
+}
+
+type LineRow = Extract<GuestStatusView['rows'][number], { kind: 'line' }>;
+
+function gpuRow(snapshot: Snapshot): LineRow {
+  if (!snapshot.ok) {
+    return {
+      kind: 'line',
+      id: 'gpu',
+      label: 'GPU',
+      dot: 'muted',
+      value: 'Unavailable',
+      valueTone: 'muted',
+    };
+  }
+  if (snapshot.waitingForModel.length > 0) {
+    return {
+      kind: 'line',
+      id: 'gpu',
+      label: 'GPU',
+      dot: 'warning',
+      content: { kind: 'text', text: 'Paused until a model loads', tone: 'warning' },
+      value: '-',
+      valueTone: 'muted',
+    };
+  }
+
+  const gpu = snapshot.hardware?.gpu ?? null;
+  if (!gpu) {
+    return {
+      kind: 'line',
+      id: 'gpu',
+      label: 'GPU',
+      dot: 'muted',
+      value: 'Unavailable',
+      valueTone: 'muted',
+    };
+  }
+
+  const util = gpu.utilPercent !== null ? `${gpu.utilPercent.toFixed(1)}%` : null;
+  const vram = formatBytesPair(gpu.memUsedBytes, gpu.memTotalBytes);
+  const value = util && vram !== '-' ? `${util} · ${vram}` : util ?? (vram !== '-' ? vram : '-');
+  const vramPercent =
+    gpu.memUsedBytes !== null && gpu.memTotalBytes !== null && gpu.memTotalBytes > 0
+      ? Math.max(0, Math.min(100, (gpu.memUsedBytes / gpu.memTotalBytes) * 100))
+      : null;
+
+  const row: LineRow = {
+    kind: 'line',
+    id: 'gpu',
+    label: 'GPU',
+    value,
+  };
+  if (vramPercent !== null) {
+    row.content = { kind: 'bar', value: Math.round(vramPercent), tone: 'accent' };
+  }
+  if (util === null && vram === '-') row.valueTone = 'muted';
+  return row;
+}
+
+export function buildStatusView(snapshot: Snapshot): GuestStatusView {
+  const rows: GuestStatusView['rows'] = [];
+
+  if (!snapshot.ok) {
+    rows.push({
+      kind: 'line',
+      id: 'model',
+      label: 'Model',
+      dot: 'error',
+      value: 'Unreachable',
+      valueTone: 'error',
+    });
+  } else if (snapshot.running.length > 0) {
+    const states = [...new Set(snapshot.running.map((item) => item.state).filter(Boolean))];
+    const stateText = states.length > 0 ? states.map(capitalize).join(', ') : 'Running';
+    rows.push({
+      kind: 'line',
+      id: 'model',
+      label: 'Model',
+      dot: 'success',
+      content: {
+        kind: 'text',
+        text: `${stateText} · ${modelCountText(snapshot.models)}`,
+      },
+      value: snapshot.running.map((item) => item.model || 'model').join(', '),
+    });
+  } else {
+    rows.push({
+      kind: 'line',
+      id: 'model',
+      label: 'Model',
+      dot: 'muted',
+      content: {
+        kind: 'text',
+        text: `Idle · ${modelCountText(snapshot.models)}`,
+      },
+      value: 'No model loaded',
+      valueTone: 'muted',
+    });
+  }
+
+  const chartValues = snapshot.sparkline.slice(-120);
+  const hasSamples = snapshot.ok && chartValues.length > 0;
+  const throughputRow: LineRow = {
+    kind: 'line',
+    id: 'throughput',
+    label: 'Throughput',
+    value: hasSamples ? rateValue(snapshot.throughput.decodeTps) : '-',
+  };
+  if (hasSamples) {
+    throughputRow.content = {
+      kind: 'chart',
+      values: chartValues,
+      max: Math.max(1, ...chartValues),
+      step: 2,
+      tone: 'accent',
+    };
+  }
+  if (throughputRow.value === '-') throughputRow.valueTone = 'muted';
+  rows.push(throughputRow);
+
+  rows.push(gpuRow(snapshot));
+
+  const chips: GuestStatusChip[] = [];
+  if (snapshot.inflight.length > 0) {
+    chips.push({ id: 'inflight', label: `${snapshot.inflight.length} in flight`, tone: 'info' });
+  }
+  if (snapshot.throughput.processing !== null && snapshot.throughput.processing > 0) {
+    chips.push({
+      id: 'processing',
+      label: `${snapshot.throughput.processing} processing`,
+      tone: 'accent',
+    });
+  }
+  if (snapshot.throughput.deferred !== null && snapshot.throughput.deferred > 0) {
+    chips.push({
+      id: 'deferred',
+      label: `${snapshot.throughput.deferred} deferred`,
+      tone: 'warning',
+    });
+  }
+  if (chips.length > 0) {
+    rows.push({
+      kind: 'line',
+      id: 'requests',
+      label: 'Requests',
+      content: { kind: 'chips', chips },
+    });
+  }
+
+  return { rows };
+}

@@ -25,6 +25,12 @@ test('server requires the bearer on health and serves snapshot', async () => {
     const snap = await fetch(`${base}/snapshot`, { headers: { Authorization: 'Bearer secret' } });
     expect(snap.status).toBe(200);
     expect(await snap.json()).toEqual(snapshot);
+    expect((await fetch(`${base}/status`)).status).toBe(401);
+    const status = await fetch(`${base}/status`, { headers: { Authorization: 'Bearer secret' } });
+    expect(status.status).toBe(200);
+    const statusBody = await status.json() as { rows: Array<{ id: string; label: string }> };
+    expect(statusBody.rows.map((row) => row.id)).toEqual(['model', 'throughput', 'gpu']);
+    expect(statusBody.rows[0].label).toBe('Model');
     expect((await fetch(`${base}/snapshot`, { method: 'POST', headers: { Authorization: 'Bearer secret' } })).status).toBe(404);
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));

@@ -1,5 +1,6 @@
 import http from 'node:http';
 import type { Snapshot } from '../shared/snapshot';
+import { buildStatusView } from './status';
 
 // Parse a request target without letting a malformed one throw in the handler.
 export function requestPathname(url: string | undefined): string | null {
@@ -38,6 +39,10 @@ export function createRequestHandler(
     }
     if (req.method === 'GET' && pathname === '/snapshot') {
       sendJson(200, monitor.getSnapshot());
+      return;
+    }
+    if (req.method === 'GET' && pathname === '/status') {
+      sendJson(200, buildStatusView(monitor.getSnapshot()));
       return;
     }
 

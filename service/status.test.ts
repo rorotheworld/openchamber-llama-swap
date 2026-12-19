@@ -1,0 +1,150 @@
+import { expect, test } from 'bun:test';
+import { guestStatusViewSchema } from '@openchamber/sdk/schemas';
+import { buildStatusView } from './status';
+import type { Snapshot } from '../shared/snapshot';
+
+function snapshot(overrides: Partial<Snapshot> = {}): Snapshot {
+  return {
+    ok: true,
+    error: null,
+    polledAt: 1,
+    version: 'v284',
+    running: [],
+    models: { loaded: 0, total: 7 },
+    waitingForModel: [],
+    inflight: [],
+    throughput: { source: 'none', decodeTps: null, promptTps: null, processing: null, deferred: null },
+    totals: { input: 0, output: 0, cache: 0 },
+    sparkline: [],
+    hardware: null,
+    recent: [],
+    ...overrides,
+  };
+}
+
+const gpu = {
+  name: 'AMD Radeon RX 6700 XT',
+  utilPercent: 5.8,
+  memUsedBytes: 6.8 * 1024 ** 3,
+  memTotalBytes: 12 * 1024 ** 3,
+  tempC: 38,
+  fanPercent: 23,
+};
+
+test('builds schema-valid rows for a loaded model with live throughput and GPU data', () => {
+  const view = buildStatusView(snapshot({
+    running: [{ model: 'qwen3.5-4b', state: 'ready', proxy: 'http://localhost:5805', ttl: 600 }],
+    models: { loaded: 1, total: 7 },
+    throughput: { source: 'metrics', decodeTps: 42, promptTps: 12, processing: 0, deferred: 0 },
+    sparkline: [0, 20, 42],
+    hardware: { gpu },
+  }));
+
+  expect(() => guestStatusViewSchema.parse(view)).not.toThrow();
+  expect(view.rows).toEqual([
+    {
+      kind: 'line',
+      id: 'model',
+      label: 'Model',
+      dot: 'success',
+      content: { kind: 'text', text: 'Ready · 1 of 7 loaded' },
+      value: 'qwen3.5-4b',
+    },
+    {
+      kind: 'line',
+      id: 'throughput',
+      label: 'Throughput',
+      content: { kind: 'chart', values: [0, 20, 42], max: 42, step: 2, tone: 'accent' },
+      value: '42.0 tok/s',
+    },
+    {
+      kind: 'line',
+      id: 'gpu',
+      label: 'GPU',
+      content: { kind: 'bar', value: 57, tone: 'accent' },
+      value: '5.8% · 6.8 / 12.0 GB',
+    },
+  ]);
+});
+
+test('adds a Requests row with only non-zero chips', () => {
+  const view = buildStatusView(snapshot({
+    running: [{ model: 'qwen3.5-4b', state: 'ready', proxy: '', ttl: null }],
+    models: { loaded: 1, total: 7 },
+    inflight: [{ id: 'req-1', model: 'qwen3.5-4b', method: 'POST', path: '/v1/chat', elapsedMs: 100, respBytes: 5 }],
+    throughput: { source: 'metrics', decodeTps: 42, promptTps: 12, processing: 1, deferred: 2 },
+    hardware: { gpu },
+  }));
+
+  expect(() => guestStatusViewSchema.parse(view)).not.toThrow();
+  expect(view.rows.at(-1)).toEqual({
+    kind: 'line',
+    id: 'requests',
+    label: 'Requests',
+    content: {
+      kind: 'chips',
+      chips: [
+        { id: 'inflight', label: '1 in flight', tone: 'info' },
+        { id: 'processing', label: '1 processing', tone: 'accent' },
+        { id: 'deferred', label: '2 deferred', tone: 'warning' },
+      ],
+    },
+  });
+});
+
+test('shows idle and paused states when no model is loaded', () => {
+  const view = buildStatusView(snapshot({
+    waitingForModel: ['d3dkmt'],
+    throughput: { source: 'activity', decodeTps: 3.7, promptTps: 20, processing: null, deferred: null },
+    hardware: { gpu },
+  }));
+
+  expect(() => guestStatusViewSchema.parse(view)).not.toThrow();
+  expect(view.rows).toEqual([
+    {
+      kind: 'line',
+      id: 'model',
+      label: 'Model',
+      dot: 'muted',
+      content: { kind: 'text', text: 'Idle · 0 of 7 loaded' },
+      value: 'No model loaded',
+      valueTone: 'muted',
+    },
+    { kind: 'line', id: 'throughput', label: 'Throughput', value: '-', valueTone: 'muted' },
+    {
+      kind: 'line',
+      id: 'gpu',
+      label: 'GPU',
+      dot: 'warning',
+      content: { kind: 'text', text: 'Paused until a model loads', tone: 'warning' },
+      value: '-',
+      valueTone: 'muted',
+    },
+  ]);
+});
+
+test('shows an unreachable model row and unavailable GPU while llama-swap is down', () => {
+  const view = buildStatusView(snapshot({
+    ok: false,
+    error: 'llama-swap is not reachable',
+    hardware: { gpu },
+  }));
+
+  expect(() => guestStatusViewSchema.parse(view)).not.toThrow();
+  expect(view.rows[0]).toEqual({
+    kind: 'line',
+    id: 'model',
+    label: 'Model',
+    dot: 'error',
+    value: 'Unreachable',
+    valueTone: 'error',
+  });
+  expect(view.rows[2]).toEqual({
+    kind: 'line',
+    id: 'gpu',
+    label: 'GPU',
+    dot: 'muted',
+    value: 'Unavailable',
+    valueTone: 'muted',
+  });
+});

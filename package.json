@@ -11,6 +11,10 @@
     "icon": "cpu",
     "contributes": {
       "panel": { "entry": "panel/index.html", "mobile": true },
+      "statusSection": {
+        "source": { "path": "/status", "interval": 5000 },
+        "title": "llama-swap"
+      },
       "service": { "entry": "service/main.js", "runtime": "host", "keepRunning": true }
     }
   },
