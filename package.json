@@ -8,7 +8,7 @@
     "engines": { "openchamber": ">=2.10.2" },
     "id": "llama-swap-monitor",
     "name": "llama-swap Monitor",
-    "icon": "dashboard",
+    "icon": "cpu",
     "contributes": {
       "panel": { "entry": "panel/index.html", "mobile": true },
       "service": { "entry": "service/main.js", "runtime": "host", "keepRunning": true }
