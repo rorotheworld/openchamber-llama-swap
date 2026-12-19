@@ -554,6 +554,7 @@ function createMonitor(options) {
   let cachedWaitingForModel = [];
   let lastHardwareAt = null;
   let lastKnownRunning = 0;
+  let pendingHardwareRetries = 0;
   let liveSparkline = [];
   let liveModelKey = "";
   let started = false;
@@ -619,6 +620,8 @@ function createMonitor(options) {
       settle(fetchJson(`${baseUrl}/v1/models`, stopSignal)),
       settle(fetchJson(`${baseUrl}/api/metrics/activity?limit=25`, stopSignal))
     ]);
+    if (stopped || generation !== refreshGeneration)
+      return latest;
     if (!runningR.ok) {
       inflightMap.clear();
       liveSparkline = [];
@@ -650,9 +653,11 @@ function createMonitor(options) {
       liveModelKey = modelKey;
       liveSparkline = [];
     }
-    const shouldFetchHardware = lastHardwareAt === null || now - lastHardwareAt >= hardwareMs || modelSetChanged;
+    const shouldFetchHardware = lastHardwareAt === null || now - lastHardwareAt >= hardwareMs || modelSetChanged || pendingHardwareRetries > 0;
     if (shouldFetchHardware) {
       const perfR = await settle(fetchJson(`${baseUrl}/api/performance`, stopSignal));
+      if (stopped || generation !== refreshGeneration)
+        return latest;
       if (perfR.ok) {
         lastHardwareAt = now;
         const summary = reducePerformance(perfR.value);
@@ -660,6 +665,11 @@ function createMonitor(options) {
           cachedHardware = summary.hardware;
           cachedWaitingForModel = summary.waitingForModel;
         }
+        pendingHardwareRetries = 0;
+      } else if (modelSetChanged) {
+        pendingHardwareRetries = 2;
+      } else if (pendingHardwareRetries > 0) {
+        pendingHardwareRetries -= 1;
       }
     }
     const modelCount = modelsR.ok ? countModels(modelsR.value) : null;
@@ -675,6 +685,8 @@ function createMonitor(options) {
       }
     }));
     const combined = combineMetrics(metricResults);
+    if (stopped || generation !== refreshGeneration)
+      return latest;
     let throughput;
     if (combined && (combined.decodeTps !== null || combined.promptTps !== null)) {
       throughput = {
@@ -806,7 +818,7 @@ function createMonitor(options) {
       clearTimeout(pollTimer);
       pollTimer = null;
     }
-    const continuePolling = snapshot.ok ? snapshot.running.length > 0 : lastKnownRunning > 0;
+    const continuePolling = snapshot.ok ? snapshot.running.length > 0 || pendingHardwareRetries > 0 : lastKnownRunning > 0 || pendingHardwareRetries > 0;
     if (continuePolling) {
       pollTimer = setTimeout(() => {
         pollTimer = null;
@@ -849,6 +861,7 @@ function createMonitor(options) {
       liveSparkline = [];
       liveModelKey = "";
       lastKnownRunning = 0;
+      pendingHardwareRetries = 0;
       refreshGeneration += 1;
       if (pollTimer) {
         clearTimeout(pollTimer);

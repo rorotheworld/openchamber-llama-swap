@@ -151,6 +151,7 @@ export function createMonitor(options: MonitorOptions): Monitor {
   let cachedWaitingForModel: string[] = [];
   let lastHardwareAt: number | null = null;
   let lastKnownRunning = 0;
+  let pendingHardwareRetries = 0;
   let liveSparkline: number[] = [];
   let liveModelKey = '';
 
@@ -223,6 +224,7 @@ export function createMonitor(options: MonitorOptions): Monitor {
       settle(fetchJson(`${baseUrl}/v1/models`, stopSignal)),
       settle(fetchJson(`${baseUrl}/api/metrics/activity?limit=25`, stopSignal)),
     ]);
+    if (stopped || generation !== refreshGeneration) return latest;
 
     if (!runningR.ok) {
       // Requests cannot be alive when llama-swap itself is unreachable.
@@ -257,9 +259,13 @@ export function createMonitor(options: MonitorOptions): Monitor {
       liveSparkline = [];
     }
     const shouldFetchHardware =
-      lastHardwareAt === null || now - lastHardwareAt >= hardwareMs || modelSetChanged;
+      lastHardwareAt === null ||
+      now - lastHardwareAt >= hardwareMs ||
+      modelSetChanged ||
+      pendingHardwareRetries > 0;
     if (shouldFetchHardware) {
       const perfR = await settle(fetchJson(`${baseUrl}/api/performance`, stopSignal));
+      if (stopped || generation !== refreshGeneration) return latest;
       if (perfR.ok) {
         lastHardwareAt = now;
         const summary: PerformanceSummary | null = reducePerformance(perfR.value);
@@ -267,6 +273,11 @@ export function createMonitor(options: MonitorOptions): Monitor {
           cachedHardware = summary.hardware;
           cachedWaitingForModel = summary.waitingForModel;
         }
+        pendingHardwareRetries = 0;
+      } else if (modelSetChanged) {
+        pendingHardwareRetries = 2;
+      } else if (pendingHardwareRetries > 0) {
+        pendingHardwareRetries -= 1;
       }
     }
 
@@ -292,6 +303,7 @@ export function createMonitor(options: MonitorOptions): Monitor {
         }),
     );
     const combined = combineMetrics(metricResults);
+    if (stopped || generation !== refreshGeneration) return latest;
 
     let throughput: Throughput;
     if (combined && (combined.decodeTps !== null || combined.promptTps !== null)) {
@@ -426,8 +438,8 @@ export function createMonitor(options: MonitorOptions): Monitor {
       pollTimer = null;
     }
     const continuePolling = snapshot.ok
-      ? snapshot.running.length > 0
-      : lastKnownRunning > 0;
+      ? snapshot.running.length > 0 || pendingHardwareRetries > 0
+      : lastKnownRunning > 0 || pendingHardwareRetries > 0;
     if (continuePolling) {
       pollTimer = setTimeout(() => {
         pollTimer = null;
@@ -470,6 +482,7 @@ export function createMonitor(options: MonitorOptions): Monitor {
       liveSparkline = [];
       liveModelKey = '';
       lastKnownRunning = 0;
+      pendingHardwareRetries = 0;
       refreshGeneration += 1;
       if (pollTimer) {
         clearTimeout(pollTimer);

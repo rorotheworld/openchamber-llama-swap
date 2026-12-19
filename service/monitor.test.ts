@@ -805,6 +805,58 @@ test('a transient refresh failure keeps polling while a model is running', async
   }
 });
 
+test('a failed performance refresh on unload retries until the paused state is known', async () => {
+  const base = 'http://swap.test';
+  const sse = controlledSse();
+  let loaded = true;
+  let performanceCalls = 0;
+  let failNextIdlePerformance = true;
+  const fetchImpl = (async (input: RequestInfo | URL) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    if (url === `${base}/api/events`) {
+      return new Response(sse.stream, { status: 200, headers: { 'content-type': 'text/event-stream' } });
+    }
+    if (url === `${base}/api/version`) return json({ version: 'v284' });
+    if (url === `${base}/running`) {
+      return json({
+        running: loaded
+          ? [{ model: 'qwen3.5-4b', state: 'ready', proxy: '', ttl: null }]
+          : [],
+      });
+    }
+    if (url === `${base}/v1/models`) {
+      return json({ data: [{ status: { value: loaded ? 'loaded' : 'unloaded' } }] });
+    }
+    if (url === `${base}/api/metrics/activity?limit=25`) return json({ data: [] });
+    if (url === `${base}/api/performance`) {
+      performanceCalls += 1;
+      if (!loaded && failNextIdlePerformance) {
+        failNextIdlePerformance = false;
+        return text('fail', 500);
+      }
+      return json({
+        series: [{ device: 'pci:0', metric: 'gpu.util', v: [10, 20] }],
+        waitingForModel: loaded ? [] : ['d3dkmt'],
+      });
+    }
+    throw new Error(`unexpected url ${url}`);
+  }) as typeof fetch;
+
+  const monitor = createMonitor({ baseUrl: base, fetchImpl, pollMs: 15 });
+  try {
+    monitor.start();
+    await waitFor(
+      () => monitor.getSnapshot().ok && monitor.getSnapshot().running.length === 1 && performanceCalls === 1,
+    );
+    loaded = false;
+    await sse.send(modelStatusFrame('qwen3.5-4b', 'stopped'));
+    await waitFor(() => monitor.getSnapshot().waitingForModel.includes('d3dkmt'), 1500);
+    expect(performanceCalls).toBeGreaterThanOrEqual(3);
+  } finally {
+    monitor.stop();
+  }
+});
+
 test('a stale refresh completing after stop and start does not stop the new poll timer', async () => {
   const base = 'http://swap.test';
   const sse = controlledSse();
