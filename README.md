@@ -30,7 +30,7 @@ On this machine the project folder is `C:\Sources\rorotheworld\openchamber-llama
 
 [Install llama-swap Monitor](openchamber://extensions/install?path=C%3A%2FSources%2Frorotheworld%2Fopenchamber-llama-swap)
 
-After enabling, the `cpu` icon opens the rail panel. The `llama-swap` Work Status section can be shown or hidden from the Work Status section chooser.
+After enabling, the llama icon opens the rail panel. The `llama-swap` Work Status section can be shown or hidden from the Work Status section chooser.
 
 ## llama-swap configuration
 
