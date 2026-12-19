@@ -307,6 +307,11 @@ function renderThroughput(snapshot: Snapshot): void {
 
   const geometry = sparklineGeometry(snapshot.sparkline, 296, 48);
   const hasSamples = snapshot.sparkline.length > 0;
+  chartMetaLeft.textContent = !hasSamples
+    ? 'Decode tok/s'
+    : source === 'metrics'
+      ? 'Live decode tok/s'
+      : 'Recent request decode';
   sparkSvg.style.display = hasSamples ? 'block' : 'none';
   chartEmpty.hidden = hasSamples;
   sparkArea.setAttribute('d', geometry.area);

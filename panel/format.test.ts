@@ -14,7 +14,8 @@ test('formats bytes, durations and rates', () => {
 test('sparkline maps values into a width by height box', () => {
   expect(sparklinePoints([], 100, 20)).toBe('');
   expect(sparklinePoints([0, 10], 100, 20)).toBe('0,20 100,0');
-  expect(sparklinePoints([5, 5], 100, 20)).toBe('0,20 100,20');
+  expect(sparklinePoints([5, 5], 100, 20)).toBe('0,0 100,0');
+  expect(sparklinePoints([0, 0], 100, 20)).toBe('0,20 100,20');
 });
 
 test('service error copy guides to the extension settings', () => {
@@ -55,5 +56,5 @@ test('formats rate parts, compact byte pairs, status tones and chart geometry', 
   expect(geometry.end).toEqual({ x: 100, y: 0 });
   expect(geometry.area).toBe('M0,20 L0,20 L100,0 L100,20 Z');
   expect(sparklineGeometry([], 100, 20)).toEqual({ line: '', area: '', end: null });
-  expect(sparklineGeometry([5], 100, 20).end).toEqual({ x: 50, y: 20 });
+  expect(sparklineGeometry([5], 100, 20).end).toEqual({ x: 50, y: 0 });
 });

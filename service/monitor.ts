@@ -96,30 +96,46 @@ function countModels(value: unknown): { loaded: number; total: number } | null {
   return { loaded, total: value.data.length };
 }
 
-// Parse one SSE frame and apply inflight operations if this frame is one.
-export function handleSseFrame(frame: string, inflightMap: Map<string, InflightRecord>): boolean {
+type ParsedSseEvent = { type: string; data: string };
+
+function parseSseEvent(frame: string): ParsedSseEvent | null {
   const dataLines = frame
     .split(/\r?\n/)
     .filter((line) => line.startsWith('data:'))
     .map((line) => line.slice(5).trimStart());
-  if (dataLines.length === 0) return false;
+  if (dataLines.length === 0) return null;
 
   let outer: unknown;
   try {
     outer = JSON.parse(dataLines.join('\n'));
   } catch {
-    return false;
+    return null;
   }
-  if (!isObject(outer) || outer.type !== 'inflight' || typeof outer.data !== 'string') return false;
+  if (!isObject(outer) || typeof outer.type !== 'string') return null;
+  return { type: outer.type, data: typeof outer.data === 'string' ? outer.data : '' };
+}
+
+// Parse one SSE frame and apply inflight operations if this frame is one.
+export function handleSseFrame(frame: string, inflightMap: Map<string, InflightRecord>): boolean {
+  const event = parseSseEvent(frame);
+  if (!event || event.type !== 'inflight' || event.data === '') return false;
 
   let inner: unknown;
   try {
-    inner = JSON.parse(outer.data);
+    inner = JSON.parse(event.data);
   } catch {
     return false;
   }
   return applyInflightEvent(inflightMap, inner, Date.now());
 }
+
+// Model status changes and completed activity should wake an idle monitor.
+export function sseFrameWakesMonitor(frame: string): boolean {
+  const event = parseSseEvent(frame);
+  return event !== null && (event.type === 'modelStatus' || event.type === 'activity');
+}
+
+const LIVE_SAMPLE_LIMIT = 30;
 
 export function createMonitor(options: MonitorOptions): Monitor {
   const fetchImpl = options.fetchImpl ?? fetch;
@@ -134,10 +150,13 @@ export function createMonitor(options: MonitorOptions): Monitor {
   let cachedHardware: Snapshot['hardware'] = null;
   let cachedWaitingForModel: string[] = [];
   let lastHardwareAt: number | null = null;
+  let liveSparkline: number[] = [];
+  let liveModelKey = '';
 
   let started = false;
   let stopped = false;
   let pollTimer: ReturnType<typeof setTimeout> | null = null;
+  let refreshQueued = false;
   let eventController: AbortController | null = null;
   let refreshController: AbortController | null = null;
   let refreshInFlight: Promise<Snapshot> | null = null;
@@ -222,6 +241,8 @@ export function createMonitor(options: MonitorOptions): Monitor {
     if (!runningR.ok) {
       // Requests cannot be alive when llama-swap itself is unreachable.
       inflightMap.clear();
+      liveSparkline = [];
+      liveModelKey = '';
       const failed: Snapshot = {
         ok: false,
         error: 'llama-swap is not reachable',
@@ -242,6 +263,11 @@ export function createMonitor(options: MonitorOptions): Monitor {
     }
 
     const running = parseRunning(runningR.value);
+    const modelKey = running.map((item) => item.model).sort().join('|');
+    if (modelKey !== liveModelKey) {
+      liveModelKey = modelKey;
+      liveSparkline = [];
+    }
     const modelCount = modelsR.ok ? countModels(modelsR.value) : null;
     const models = modelCount ?? { loaded: running.length, total: null };
     const activity = summarizeActivity(activityR.ok ? activityR.value : undefined);
@@ -286,6 +312,17 @@ export function createMonitor(options: MonitorOptions): Monitor {
       throughput = noneThroughput();
     }
 
+    if (throughput.source === 'metrics' && running.length > 0) {
+      liveSparkline.push(throughput.decodeTps ?? 0);
+      if (liveSparkline.length > LIVE_SAMPLE_LIMIT) liveSparkline.shift();
+    }
+    const sparkline =
+      running.length === 0
+        ? []
+        : throughput.source === 'metrics'
+          ? [...liveSparkline]
+          : activity.sparkline;
+
     const snapshot: Snapshot = {
       ok: true,
       error: null,
@@ -297,7 +334,7 @@ export function createMonitor(options: MonitorOptions): Monitor {
       inflight: toInflightViews(inflightMap, now),
       throughput,
       totals: activity.totals,
-      sparkline: activity.sparkline,
+      sparkline,
       hardware: cachedHardware,
       recent: activity.recent,
     };
@@ -363,10 +400,13 @@ export function createMonitor(options: MonitorOptions): Monitor {
           const frames = buffer.split(/\r?\n\r?\n/);
           buffer = frames.pop() ?? '';
           let applied = false;
+          let wake = false;
           for (const frame of frames) {
             if (handleSseFrame(frame, inflightMap)) applied = true;
+            if (sseFrameWakesMonitor(frame)) wake = true;
           }
           if (applied) publishInflightUpdate();
+          if (wake) requestRefresh();
         }
       } catch {
         // Connection failed or was aborted; retry below unless stopped.
@@ -377,12 +417,34 @@ export function createMonitor(options: MonitorOptions): Monitor {
     }
   }
 
-  function scheduleRefresh(): void {
+  function afterRefresh(snapshot: Snapshot): void {
     if (stopped) return;
-    void refresh().catch(() => {}).finally(() => {
-      if (stopped) return;
-      pollTimer = setTimeout(scheduleRefresh, pollMs);
-    });
+    if (pollTimer !== null) {
+      clearTimeout(pollTimer);
+      pollTimer = null;
+    }
+    if (snapshot.ok && snapshot.running.length > 0) {
+      pollTimer = setTimeout(() => {
+        pollTimer = null;
+        requestRefresh();
+      }, pollMs);
+    }
+  }
+
+  function drainQueuedRefresh(): void {
+    if (stopped || !refreshQueued) return;
+    refreshQueued = false;
+    requestRefresh();
+  }
+
+  function requestRefresh(): void {
+    if (stopped) return;
+    if (refreshInFlight) {
+      refreshQueued = true;
+      void refreshInFlight.then(drainQueuedRefresh, drainQueuedRefresh);
+      return;
+    }
+    void refresh().then(afterRefresh, () => {});
   }
 
   return {
@@ -390,12 +452,16 @@ export function createMonitor(options: MonitorOptions): Monitor {
       if (started) return;
       started = true;
       stopped = false;
-      scheduleRefresh();
+      refreshQueued = false;
+      requestRefresh();
       void runEventStream();
     },
     stop(): void {
       stopped = true;
       started = false;
+      refreshQueued = false;
+      liveSparkline = [];
+      liveModelKey = '';
       refreshGeneration += 1;
       if (pollTimer) {
         clearTimeout(pollTimer);

@@ -105,13 +105,11 @@ type SparkPoint = { x: number; y: number };
 
 function sparkPoints(values: number[], width: number, height: number): SparkPoint[] {
   if (values.length === 0) return [];
-  const min = Math.min(...values);
   const max = Math.max(...values);
-  const flat = max === min || max <= 0;
-  const span = max - min;
+  const flat = max <= 0;
   return values.map((value, index) => ({
     x: values.length === 1 ? width / 2 : (index / (values.length - 1)) * width,
-    y: flat ? height : height - ((value - min) / span) * height,
+    y: flat ? height : height - (Math.max(0, value) / max) * height,
   }));
 }
 

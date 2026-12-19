@@ -507,27 +507,38 @@ function countModels(value) {
   }
   return { loaded, total: value.data.length };
 }
-function handleSseFrame(frame, inflightMap) {
+function parseSseEvent(frame) {
   const dataLines = frame.split(/\r?\n/).filter((line) => line.startsWith("data:")).map((line) => line.slice(5).trimStart());
   if (dataLines.length === 0)
-    return false;
+    return null;
   let outer;
   try {
     outer = JSON.parse(dataLines.join(`
 `));
   } catch {
-    return false;
+    return null;
   }
-  if (!isObject2(outer) || outer.type !== "inflight" || typeof outer.data !== "string")
+  if (!isObject2(outer) || typeof outer.type !== "string")
+    return null;
+  return { type: outer.type, data: typeof outer.data === "string" ? outer.data : "" };
+}
+function handleSseFrame(frame, inflightMap) {
+  const event = parseSseEvent(frame);
+  if (!event || event.type !== "inflight" || event.data === "")
     return false;
   let inner;
   try {
-    inner = JSON.parse(outer.data);
+    inner = JSON.parse(event.data);
   } catch {
     return false;
   }
   return applyInflightEvent(inflightMap, inner, Date.now());
 }
+function sseFrameWakesMonitor(frame) {
+  const event = parseSseEvent(frame);
+  return event !== null && (event.type === "modelStatus" || event.type === "activity");
+}
+var LIVE_SAMPLE_LIMIT = 30;
 function createMonitor(options) {
   const fetchImpl = options.fetchImpl ?? fetch;
   const baseUrl = trimBaseUrl(options.baseUrl);
@@ -540,9 +551,12 @@ function createMonitor(options) {
   let cachedHardware = null;
   let cachedWaitingForModel = [];
   let lastHardwareAt = null;
+  let liveSparkline = [];
+  let liveModelKey = "";
   let started = false;
   let stopped = false;
   let pollTimer = null;
+  let refreshQueued = false;
   let eventController = null;
   let refreshController = null;
   let refreshInFlight = null;
@@ -614,6 +628,8 @@ function createMonitor(options) {
     }
     if (!runningR.ok) {
       inflightMap.clear();
+      liveSparkline = [];
+      liveModelKey = "";
       const failed = {
         ok: false,
         error: "llama-swap is not reachable",
@@ -634,6 +650,11 @@ function createMonitor(options) {
       return failed;
     }
     const running = parseRunning(runningR.value);
+    const modelKey = running.map((item) => item.model).sort().join("|");
+    if (modelKey !== liveModelKey) {
+      liveModelKey = modelKey;
+      liveSparkline = [];
+    }
     const modelCount = modelsR.ok ? countModels(modelsR.value) : null;
     const models = modelCount ?? { loaded: running.length, total: null };
     const activity = summarizeActivity(activityR.ok ? activityR.value : undefined);
@@ -667,6 +688,12 @@ function createMonitor(options) {
     } else {
       throughput = noneThroughput();
     }
+    if (throughput.source === "metrics" && running.length > 0) {
+      liveSparkline.push(throughput.decodeTps ?? 0);
+      if (liveSparkline.length > LIVE_SAMPLE_LIMIT)
+        liveSparkline.shift();
+    }
+    const sparkline = running.length === 0 ? [] : throughput.source === "metrics" ? [...liveSparkline] : activity.sparkline;
     const snapshot = {
       ok: true,
       error: null,
@@ -678,7 +705,7 @@ function createMonitor(options) {
       inflight: toInflightViews(inflightMap, now),
       throughput,
       totals: activity.totals,
-      sparkline: activity.sparkline,
+      sparkline,
       hardware: cachedHardware,
       recent: activity.recent
     };
@@ -745,12 +772,17 @@ function createMonitor(options) {
           const frames = buffer.split(/\r?\n\r?\n/);
           buffer = frames.pop() ?? "";
           let applied = false;
+          let wake = false;
           for (const frame of frames) {
             if (handleSseFrame(frame, inflightMap))
               applied = true;
+            if (sseFrameWakesMonitor(frame))
+              wake = true;
           }
           if (applied)
             publishInflightUpdate();
+          if (wake)
+            requestRefresh();
         }
       } catch {}
       if (eventController === controller)
@@ -760,14 +792,35 @@ function createMonitor(options) {
       await wait(2000);
     }
   }
-  function scheduleRefresh() {
+  function afterRefresh(snapshot) {
     if (stopped)
       return;
-    refresh().catch(() => {}).finally(() => {
-      if (stopped)
-        return;
-      pollTimer = setTimeout(scheduleRefresh, pollMs);
-    });
+    if (pollTimer !== null) {
+      clearTimeout(pollTimer);
+      pollTimer = null;
+    }
+    if (snapshot.ok && snapshot.running.length > 0) {
+      pollTimer = setTimeout(() => {
+        pollTimer = null;
+        requestRefresh();
+      }, pollMs);
+    }
+  }
+  function drainQueuedRefresh() {
+    if (stopped || !refreshQueued)
+      return;
+    refreshQueued = false;
+    requestRefresh();
+  }
+  function requestRefresh() {
+    if (stopped)
+      return;
+    if (refreshInFlight) {
+      refreshQueued = true;
+      refreshInFlight.then(drainQueuedRefresh, drainQueuedRefresh);
+      return;
+    }
+    refresh().then(afterRefresh, () => {});
   }
   return {
     start() {
@@ -775,12 +828,16 @@ function createMonitor(options) {
         return;
       started = true;
       stopped = false;
-      scheduleRefresh();
+      refreshQueued = false;
+      requestRefresh();
       runEventStream();
     },
     stop() {
       stopped = true;
       started = false;
+      refreshQueued = false;
+      liveSparkline = [];
+      liveModelKey = "";
       refreshGeneration += 1;
       if (pollTimer) {
         clearTimeout(pollTimer);

@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { createMonitor, handleSseFrame } from './monitor';
+import { createMonitor, handleSseFrame, sseFrameWakesMonitor } from './monitor';
 import type { InflightRecord, Snapshot } from '../shared/snapshot';
 
 const json = (value: unknown, status = 200) =>
@@ -50,6 +50,13 @@ function inflightFrame(id: string): string {
         resp_bytes: 12,
       }],
     }),
+  })}\n\n`;
+}
+
+function modelStatusFrame(id = 'qwen3.5-4b', state = 'ready'): string {
+  return `data:${JSON.stringify({
+    type: 'modelStatus',
+    data: JSON.stringify([{ id, state }]),
   })}\n\n`;
 }
 
@@ -595,4 +602,125 @@ test('SSE inflight during in-flight poll keeps published polledAt monotonic', as
   } finally {
     monitor.stop();
   }
+});
+
+test('sparkline uses live metric samples and clears when no model is loaded', async () => {
+  const base = 'http://swap.test';
+  let running = true;
+  let metricValue = 10;
+  const fetchImpl = (async (input: RequestInfo | URL) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    if (url === `${base}/api/version`) return json({ version: 'v284' });
+    if (url === `${base}/running`) {
+      return json({
+        running: running
+          ? [{ model: 'qwen3.5-4b', state: 'ready', proxy: 'http://localhost:5805', ttl: null }]
+          : [],
+      });
+    }
+    if (url === `${base}/v1/models`) {
+      return json({ data: [{ status: { value: running ? 'loaded' : 'unloaded' } }] });
+    }
+    if (url === `${base}/api/metrics/activity?limit=25`) return json(activity);
+    if (url === `${base}/api/performance`) return json({ series: [], waitingForModel: [] });
+    if (url === 'http://localhost:5805/metrics') {
+      return text(`llamacpp:predicted_tokens_seconds ${metricValue}\nllamacpp:prompt_tokens_seconds 500\n`);
+    }
+    throw new Error(`unexpected url ${url}`);
+  }) as typeof fetch;
+
+  const monitor = createMonitor({ baseUrl: base, fetchImpl });
+  const first = await monitor.refresh(1000);
+  expect(first.throughput.source).toBe('metrics');
+  expect(first.sparkline).toEqual([10]);
+
+  metricValue = 20;
+  const second = await monitor.refresh(3000);
+  expect(second.sparkline).toEqual([10, 20]);
+
+  for (let index = 0; index < 35; index += 1) {
+    metricValue = 30 + index;
+    await monitor.refresh(5000 + index * 2000);
+  }
+  expect(monitor.getSnapshot().sparkline).toHaveLength(30);
+  expect(monitor.getSnapshot().sparkline.at(-1)).toBe(64);
+
+  running = false;
+  const idle = await monitor.refresh(200_000);
+  expect(idle.sparkline).toEqual([]);
+});
+
+test('polling stops while no model is loaded and resumes from modelStatus SSE', async () => {
+  const base = 'http://swap.test';
+  const sse = controlledSse();
+  let loaded = false;
+  let runningCalls = 0;
+  let activityCalls = 0;
+  let performanceCalls = 0;
+  let versionCalls = 0;
+  const fetchImpl = (async (input: RequestInfo | URL) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    if (url === `${base}/api/events`) {
+      return new Response(sse.stream, { status: 200, headers: { 'content-type': 'text/event-stream' } });
+    }
+    if (url === `${base}/api/version`) {
+      versionCalls += 1;
+      return json({ version: 'v284' });
+    }
+    if (url === `${base}/running`) {
+      runningCalls += 1;
+      return json({
+        running: loaded
+          ? [{ model: 'qwen3.5-4b', state: 'ready', proxy: '', ttl: null }]
+          : [],
+      });
+    }
+    if (url === `${base}/v1/models`) {
+      return json({ data: [{ status: { value: loaded ? 'loaded' : 'unloaded' } }] });
+    }
+    if (url === `${base}/api/metrics/activity?limit=25`) {
+      activityCalls += 1;
+      return json({ data: [] });
+    }
+    if (url === `${base}/api/performance`) {
+      performanceCalls += 1;
+      return json({ series: [], waitingForModel: [] });
+    }
+    throw new Error(`unexpected url ${url}`);
+  }) as typeof fetch;
+
+  const monitor = createMonitor({ baseUrl: base, fetchImpl, pollMs: 15 });
+  try {
+    monitor.start();
+    await waitFor(() => runningCalls === 1 && monitor.getSnapshot().ok);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect({ versionCalls, runningCalls, activityCalls, performanceCalls }).toEqual({
+      versionCalls: 1,
+      runningCalls: 1,
+      activityCalls: 1,
+      performanceCalls: 1,
+    });
+
+    loaded = true;
+    await sse.send(modelStatusFrame('qwen3.5-4b', 'ready'));
+    await waitFor(() => monitor.getSnapshot().running.length === 1);
+    await waitFor(() => runningCalls >= 3 && activityCalls >= 3);
+
+    loaded = false;
+    await sse.send(modelStatusFrame('qwen3.5-4b', 'stopped'));
+    await waitFor(() => monitor.getSnapshot().running.length === 0);
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    const stoppedCounts = { versionCalls, runningCalls, activityCalls, performanceCalls };
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    expect({ versionCalls, runningCalls, activityCalls, performanceCalls }).toEqual(stoppedCounts);
+  } finally {
+    monitor.stop();
+  }
+});
+
+test('modelStatus and activity SSE frames wake the monitor; inflight and malformed do not', () => {
+  expect(sseFrameWakesMonitor(modelStatusFrame())).toBe(true);
+  expect(sseFrameWakesMonitor(`data:${JSON.stringify({ type: 'activity', data: '{}' })}\n\n`)).toBe(true);
+  expect(sseFrameWakesMonitor(inflightFrame('req-1'))).toBe(false);
+  expect(sseFrameWakesMonitor('data:not-json')).toBe(false);
 });
