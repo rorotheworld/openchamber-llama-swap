@@ -724,3 +724,133 @@ test('modelStatus and activity SSE frames wake the monitor; inflight and malform
   expect(sseFrameWakesMonitor(inflightFrame('req-1'))).toBe(false);
   expect(sseFrameWakesMonitor('data:not-json')).toBe(false);
 });
+
+test('model unload refreshes performance within the hardware interval', async () => {
+  const base = 'http://swap.test';
+  let loaded = true;
+  let performanceCalls = 0;
+  const fetchImpl = (async (input: RequestInfo | URL) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    if (url === `${base}/api/version`) return json({ version: 'v284' });
+    if (url === `${base}/running`) {
+      return json({
+        running: loaded
+          ? [{ model: 'qwen3.5-4b', state: 'ready', proxy: '', ttl: null }]
+          : [],
+      });
+    }
+    if (url === `${base}/v1/models`) {
+      return json({ data: [{ status: { value: loaded ? 'loaded' : 'unloaded' } }] });
+    }
+    if (url === `${base}/api/metrics/activity?limit=25`) return json({ data: [] });
+    if (url === `${base}/api/performance`) {
+      performanceCalls += 1;
+      return json({
+        series: [{ device: 'pci:0', metric: 'gpu.util', v: [10, 20] }],
+        waitingForModel: loaded ? [] : ['d3dkmt'],
+      });
+    }
+    throw new Error(`unexpected url ${url}`);
+  }) as typeof fetch;
+
+  const monitor = createMonitor({ baseUrl: base, fetchImpl });
+  const first = await monitor.refresh(1000);
+  expect(first.waitingForModel).toEqual([]);
+  expect(performanceCalls).toBe(1);
+
+  loaded = false;
+  const second = await monitor.refresh(3000);
+  expect(performanceCalls).toBe(2);
+  expect(second.waitingForModel).toEqual(['d3dkmt']);
+  expect(second.sparkline).toEqual([]);
+});
+
+test('a transient refresh failure keeps polling while a model is running', async () => {
+  const base = 'http://swap.test';
+  const sse = controlledSse();
+  let runningCalls = 0;
+  let failOnCall = 2;
+  const fetchImpl = (async (input: RequestInfo | URL) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    if (url === `${base}/api/events`) {
+      return new Response(sse.stream, { status: 200, headers: { 'content-type': 'text/event-stream' } });
+    }
+    if (url === `${base}/api/version`) return json({ version: 'v284' });
+    if (url === `${base}/running`) {
+      runningCalls += 1;
+      if (runningCalls === failOnCall) {
+        failOnCall = -1;
+        throw new Error('timeout');
+      }
+      return json({
+        running: [{ model: 'qwen3.5-4b', state: 'ready', proxy: '', ttl: null }],
+      });
+    }
+    if (url === `${base}/v1/models`) {
+      return json({ data: [{ status: { value: 'loaded' } }] });
+    }
+    if (url === `${base}/api/metrics/activity?limit=25`) return json({ data: [] });
+    if (url === `${base}/api/performance`) return json({ series: [], waitingForModel: [] });
+    throw new Error(`unexpected url ${url}`);
+  }) as typeof fetch;
+
+  const monitor = createMonitor({ baseUrl: base, fetchImpl, pollMs: 15 });
+  try {
+    monitor.start();
+    await waitFor(() => runningCalls >= 2);
+    await waitFor(() => monitor.getSnapshot().ok && runningCalls >= 3, 1500);
+    expect(monitor.getSnapshot().running[0]?.model).toBe('qwen3.5-4b');
+  } finally {
+    monitor.stop();
+  }
+});
+
+test('a stale refresh completing after stop and start does not stop the new poll timer', async () => {
+  const base = 'http://swap.test';
+  const sse = controlledSse();
+  let runningCalls = 0;
+  let releaseSlow!: () => void;
+  const slowGate = new Promise<void>((resolve) => { releaseSlow = resolve; });
+  const fetchImpl = (async (input: RequestInfo | URL) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    if (url === `${base}/api/events`) {
+      return new Response(sse.stream, { status: 200, headers: { 'content-type': 'text/event-stream' } });
+    }
+    if (url === `${base}/api/version`) return json({ version: 'v284' });
+    if (url === `${base}/running`) {
+      runningCalls += 1;
+      if (runningCalls === 2) {
+        await slowGate;
+        return json({ running: [] });
+      }
+      return json({
+        running: [{ model: 'qwen3.5-4b', state: 'ready', proxy: '', ttl: null }],
+      });
+    }
+    if (url === `${base}/v1/models`) {
+      return json({ data: [{ status: { value: 'loaded' } }] });
+    }
+    if (url === `${base}/api/metrics/activity?limit=25`) return json({ data: [] });
+    if (url === `${base}/api/performance`) return json({ series: [], waitingForModel: [] });
+    throw new Error(`unexpected url ${url}`);
+  }) as typeof fetch;
+
+  const monitor = createMonitor({ baseUrl: base, fetchImpl, pollMs: 150 });
+  try {
+    monitor.start();
+    await waitFor(() => runningCalls === 1 && monitor.getSnapshot().ok);
+    await sse.send(modelStatusFrame('qwen3.5-4b', 'ready'));
+    await waitFor(() => runningCalls === 2);
+
+    monitor.stop();
+    monitor.start();
+    await waitFor(
+      () => runningCalls === 3 && monitor.getSnapshot().ok && monitor.getSnapshot().running.length === 1,
+    );
+    releaseSlow();
+    await new Promise((resolve) => setTimeout(resolve, 350));
+    expect(runningCalls).toBeGreaterThanOrEqual(4);
+  } finally {
+    monitor.stop();
+  }
+});

@@ -150,6 +150,7 @@ export function createMonitor(options: MonitorOptions): Monitor {
   let cachedHardware: Snapshot['hardware'] = null;
   let cachedWaitingForModel: string[] = [];
   let lastHardwareAt: number | null = null;
+  let lastKnownRunning = 0;
   let liveSparkline: number[] = [];
   let liveModelKey = '';
 
@@ -216,27 +217,12 @@ export function createMonitor(options: MonitorOptions): Monitor {
     stopSignal: AbortSignal,
     generation: number,
   ): Promise<Snapshot> {
-    const shouldFetchHardware =
-      lastHardwareAt === null || now - lastHardwareAt >= hardwareMs;
-
-    const [versionR, runningR, modelsR, activityR, perfR] = await Promise.all([
+    const [versionR, runningR, modelsR, activityR] = await Promise.all([
       settle(fetchJson(`${baseUrl}/api/version`, stopSignal)),
       settle(fetchJson(`${baseUrl}/running`, stopSignal)),
       settle(fetchJson(`${baseUrl}/v1/models`, stopSignal)),
       settle(fetchJson(`${baseUrl}/api/metrics/activity?limit=25`, stopSignal)),
-      shouldFetchHardware
-        ? settle(fetchJson(`${baseUrl}/api/performance`, stopSignal))
-        : Promise.resolve<Result<unknown>>({ ok: true, value: null }),
     ]);
-
-    if (shouldFetchHardware && perfR.ok) {
-      lastHardwareAt = now;
-      const summary: PerformanceSummary | null = reducePerformance(perfR.value);
-      if (summary) {
-        cachedHardware = summary.hardware;
-        cachedWaitingForModel = summary.waitingForModel;
-      }
-    }
 
     if (!runningR.ok) {
       // Requests cannot be alive when llama-swap itself is unreachable.
@@ -263,11 +249,27 @@ export function createMonitor(options: MonitorOptions): Monitor {
     }
 
     const running = parseRunning(runningR.value);
+    lastKnownRunning = running.length;
     const modelKey = running.map((item) => item.model).sort().join('|');
-    if (modelKey !== liveModelKey) {
+    const modelSetChanged = modelKey !== liveModelKey;
+    if (modelSetChanged) {
       liveModelKey = modelKey;
       liveSparkline = [];
     }
+    const shouldFetchHardware =
+      lastHardwareAt === null || now - lastHardwareAt >= hardwareMs || modelSetChanged;
+    if (shouldFetchHardware) {
+      const perfR = await settle(fetchJson(`${baseUrl}/api/performance`, stopSignal));
+      if (perfR.ok) {
+        lastHardwareAt = now;
+        const summary: PerformanceSummary | null = reducePerformance(perfR.value);
+        if (summary) {
+          cachedHardware = summary.hardware;
+          cachedWaitingForModel = summary.waitingForModel;
+        }
+      }
+    }
+
     const modelCount = modelsR.ok ? countModels(modelsR.value) : null;
     const models = modelCount ?? { loaded: running.length, total: null };
     const activity = summarizeActivity(activityR.ok ? activityR.value : undefined);
@@ -417,13 +419,16 @@ export function createMonitor(options: MonitorOptions): Monitor {
     }
   }
 
-  function afterRefresh(snapshot: Snapshot): void {
-    if (stopped) return;
+  function afterRefresh(snapshot: Snapshot, generation: number): void {
+    if (stopped || generation !== refreshGeneration) return;
     if (pollTimer !== null) {
       clearTimeout(pollTimer);
       pollTimer = null;
     }
-    if (snapshot.ok && snapshot.running.length > 0) {
+    const continuePolling = snapshot.ok
+      ? snapshot.running.length > 0
+      : lastKnownRunning > 0;
+    if (continuePolling) {
       pollTimer = setTimeout(() => {
         pollTimer = null;
         requestRefresh();
@@ -444,7 +449,9 @@ export function createMonitor(options: MonitorOptions): Monitor {
       void refreshInFlight.then(drainQueuedRefresh, drainQueuedRefresh);
       return;
     }
-    void refresh().then(afterRefresh, () => {});
+    const pending = refresh();
+    const generation = refreshGeneration;
+    void pending.then((snapshot) => afterRefresh(snapshot, generation), () => {});
   }
 
   return {
@@ -462,6 +469,7 @@ export function createMonitor(options: MonitorOptions): Monitor {
       refreshQueued = false;
       liveSparkline = [];
       liveModelKey = '';
+      lastKnownRunning = 0;
       refreshGeneration += 1;
       if (pollTimer) {
         clearTimeout(pollTimer);

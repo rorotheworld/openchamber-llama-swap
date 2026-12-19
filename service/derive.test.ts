@@ -56,14 +56,16 @@ test('applyInflightEvent handles snapshot, upsert and remove', () => {
   expect([...map.keys()]).toEqual(['2']);
 });
 
-test('malformed snapshots do not clear inflight state', () => {
+test('snapshot without requests clears inflight; non-array requests is ignored', () => {
   const map = new Map<string, InflightRecord>([
     ['keep', { id: 'keep', model: 'm', method: 'POST', path: '/x', startedAt: 1000, respBytes: 1 }],
   ]);
   const before = [...map.entries()];
-  expect(applyInflightEvent(map, { operation: 'snapshot' }, 2000)).toBe(false);
   expect(applyInflightEvent(map, { operation: 'snapshot', requests: 'bad' }, 2000)).toBe(false);
   expect([...map.entries()]).toEqual(before);
+  expect(applyInflightEvent(map, { operation: 'snapshot' }, 2000)).toBe(true);
+  expect(map.size).toBe(0);
+  expect(applyInflightEvent(map, { operation: 'snapshot' }, 3000)).toBe(false);
 });
 
 test('missing timestamps preserve existing startedAt for duplicate detection', () => {
@@ -111,6 +113,9 @@ test('parseUpstreamMetrics reads llama-server gauges and ignores comments', () =
   expect(parseUpstreamMetrics('<html>not metrics</html>')).toBeNull();
   expect(parseUpstreamMetrics('llamacpp:requests_processing 2')).toEqual({
     decodeTps: null, promptTps: null, processing: 2, deferred: null,
+  });
+  expect(parseUpstreamMetrics('llamacpp:predicted_tokens_seconds -5\nllamacpp:prompt_tokens_seconds 10')).toEqual({
+    decodeTps: null, promptTps: 10, processing: null, deferred: null,
   });
 });
 

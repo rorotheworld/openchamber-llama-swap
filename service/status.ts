@@ -6,6 +6,25 @@ function capitalize(value: string): string {
   return value ? `${value[0].toUpperCase()}${value.slice(1)}` : value;
 }
 
+function clip(value: string, max: number): string {
+  return value.length <= max ? value : `${value.slice(0, Math.max(0, max - 1))}…`;
+}
+
+function modelStateText(running: Snapshot['running']): string {
+  const states = [...new Set(running.map((item) => item.state).filter(Boolean))];
+  return states.length > 0 ? states.map(capitalize).join(', ') : 'Running';
+}
+
+function modelValue(running: Snapshot['running']): string {
+  const names = running.map((item) => item.model || 'model');
+  if (names.length === 0) return '';
+  if (names.length === 1) return clip(names[0], 80);
+  const suffix = ` +${names.length - 1} more`;
+  const room = 80 - suffix.length;
+  const first = room > 0 ? clip(names[0], room) : '';
+  return clip(`${first}${suffix}`, 80);
+}
+
 function modelCountText(models: Snapshot['models']): string {
   const total = models.total === null ? '?' : String(models.total);
   return `${models.loaded} of ${total} loaded`;
@@ -87,8 +106,6 @@ export function buildStatusView(snapshot: Snapshot): GuestStatusView {
       valueTone: 'error',
     });
   } else if (snapshot.running.length > 0) {
-    const states = [...new Set(snapshot.running.map((item) => item.state).filter(Boolean))];
-    const stateText = states.length > 0 ? states.map(capitalize).join(', ') : 'Running';
     rows.push({
       kind: 'line',
       id: 'model',
@@ -96,9 +113,9 @@ export function buildStatusView(snapshot: Snapshot): GuestStatusView {
       dot: 'success',
       content: {
         kind: 'text',
-        text: `${stateText} · ${modelCountText(snapshot.models)}`,
+        text: clip(`${modelStateText(snapshot.running)} · ${modelCountText(snapshot.models)}`, 200),
       },
-      value: snapshot.running.map((item) => item.model || 'model').join(', '),
+      value: modelValue(snapshot.running),
     });
   } else {
     rows.push({
@@ -108,7 +125,7 @@ export function buildStatusView(snapshot: Snapshot): GuestStatusView {
       dot: 'muted',
       content: {
         kind: 'text',
-        text: `Idle · ${modelCountText(snapshot.models)}`,
+        text: clip(`Idle · ${modelCountText(snapshot.models)}`, 200),
       },
       value: 'No model loaded',
       valueTone: 'muted',
@@ -128,7 +145,7 @@ export function buildStatusView(snapshot: Snapshot): GuestStatusView {
       kind: 'chart',
       values: chartValues,
       max: Math.max(1, ...chartValues),
-      step: 2,
+      ...(snapshot.throughput.source === 'metrics' ? { step: 2 } : {}),
       tone: 'accent',
     };
   }

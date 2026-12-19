@@ -311,10 +311,12 @@ function applyInflightEvent(map, payload, nowMs) {
   if (!isObject(payload))
     return false;
   if (payload.operation === "snapshot") {
-    if (!Array.isArray(payload.requests))
+    const rawRequests = payload.requests;
+    if (rawRequests !== undefined && !Array.isArray(rawRequests))
       return false;
     const next = new Map;
-    for (const raw of payload.requests) {
+    const requests = Array.isArray(rawRequests) ? rawRequests : [];
+    for (const raw of requests) {
       const record = toInflightRecord(raw, nowMs, map);
       if (record)
         next.set(record.id, record);
@@ -377,7 +379,7 @@ function parseUpstreamMetrics(text) {
     sawLlamacppMetric = true;
     const name = match[1];
     const value = Number(match[2]);
-    if (!Number.isFinite(value))
+    if (!Number.isFinite(value) || value < 0)
       continue;
     if (name === "predicted_tokens_seconds")
       result.decodeTps = value;
@@ -551,6 +553,7 @@ function createMonitor(options) {
   let cachedHardware = null;
   let cachedWaitingForModel = [];
   let lastHardwareAt = null;
+  let lastKnownRunning = 0;
   let liveSparkline = [];
   let liveModelKey = "";
   let started = false;
@@ -610,22 +613,12 @@ function createMonitor(options) {
     publish({ ...latest, polledAt: now, inflight: toInflightViews(inflightMap, now) });
   }
   async function performRefresh(now, stopSignal, generation) {
-    const shouldFetchHardware = lastHardwareAt === null || now - lastHardwareAt >= hardwareMs;
-    const [versionR, runningR, modelsR, activityR, perfR] = await Promise.all([
+    const [versionR, runningR, modelsR, activityR] = await Promise.all([
       settle(fetchJson(`${baseUrl}/api/version`, stopSignal)),
       settle(fetchJson(`${baseUrl}/running`, stopSignal)),
       settle(fetchJson(`${baseUrl}/v1/models`, stopSignal)),
-      settle(fetchJson(`${baseUrl}/api/metrics/activity?limit=25`, stopSignal)),
-      shouldFetchHardware ? settle(fetchJson(`${baseUrl}/api/performance`, stopSignal)) : Promise.resolve({ ok: true, value: null })
+      settle(fetchJson(`${baseUrl}/api/metrics/activity?limit=25`, stopSignal))
     ]);
-    if (shouldFetchHardware && perfR.ok) {
-      lastHardwareAt = now;
-      const summary = reducePerformance(perfR.value);
-      if (summary) {
-        cachedHardware = summary.hardware;
-        cachedWaitingForModel = summary.waitingForModel;
-      }
-    }
     if (!runningR.ok) {
       inflightMap.clear();
       liveSparkline = [];
@@ -650,10 +643,24 @@ function createMonitor(options) {
       return failed;
     }
     const running = parseRunning(runningR.value);
+    lastKnownRunning = running.length;
     const modelKey = running.map((item) => item.model).sort().join("|");
-    if (modelKey !== liveModelKey) {
+    const modelSetChanged = modelKey !== liveModelKey;
+    if (modelSetChanged) {
       liveModelKey = modelKey;
       liveSparkline = [];
+    }
+    const shouldFetchHardware = lastHardwareAt === null || now - lastHardwareAt >= hardwareMs || modelSetChanged;
+    if (shouldFetchHardware) {
+      const perfR = await settle(fetchJson(`${baseUrl}/api/performance`, stopSignal));
+      if (perfR.ok) {
+        lastHardwareAt = now;
+        const summary = reducePerformance(perfR.value);
+        if (summary) {
+          cachedHardware = summary.hardware;
+          cachedWaitingForModel = summary.waitingForModel;
+        }
+      }
     }
     const modelCount = modelsR.ok ? countModels(modelsR.value) : null;
     const models = modelCount ?? { loaded: running.length, total: null };
@@ -792,14 +799,15 @@ function createMonitor(options) {
       await wait(2000);
     }
   }
-  function afterRefresh(snapshot) {
-    if (stopped)
+  function afterRefresh(snapshot, generation) {
+    if (stopped || generation !== refreshGeneration)
       return;
     if (pollTimer !== null) {
       clearTimeout(pollTimer);
       pollTimer = null;
     }
-    if (snapshot.ok && snapshot.running.length > 0) {
+    const continuePolling = snapshot.ok ? snapshot.running.length > 0 : lastKnownRunning > 0;
+    if (continuePolling) {
       pollTimer = setTimeout(() => {
         pollTimer = null;
         requestRefresh();
@@ -820,7 +828,9 @@ function createMonitor(options) {
       refreshInFlight.then(drainQueuedRefresh, drainQueuedRefresh);
       return;
     }
-    refresh().then(afterRefresh, () => {});
+    const pending = refresh();
+    const generation = refreshGeneration;
+    pending.then((snapshot) => afterRefresh(snapshot, generation), () => {});
   }
   return {
     start() {
@@ -838,6 +848,7 @@ function createMonitor(options) {
       refreshQueued = false;
       liveSparkline = [];
       liveModelKey = "";
+      lastKnownRunning = 0;
       refreshGeneration += 1;
       if (pollTimer) {
         clearTimeout(pollTimer);
@@ -885,6 +896,24 @@ function formatBytesPair(used, total) {
 // service/status.ts
 function capitalize(value) {
   return value ? `${value[0].toUpperCase()}${value.slice(1)}` : value;
+}
+function clip(value, max) {
+  return value.length <= max ? value : `${value.slice(0, Math.max(0, max - 1))}…`;
+}
+function modelStateText(running) {
+  const states = [...new Set(running.map((item) => item.state).filter(Boolean))];
+  return states.length > 0 ? states.map(capitalize).join(", ") : "Running";
+}
+function modelValue(running) {
+  const names = running.map((item) => item.model || "model");
+  if (names.length === 0)
+    return "";
+  if (names.length === 1)
+    return clip(names[0], 80);
+  const suffix = ` +${names.length - 1} more`;
+  const room = 80 - suffix.length;
+  const first = room > 0 ? clip(names[0], room) : "";
+  return clip(`${first}${suffix}`, 80);
 }
 function modelCountText(models) {
   const total = models.total === null ? "?" : String(models.total);
@@ -957,8 +986,6 @@ function buildStatusView(snapshot) {
       valueTone: "error"
     });
   } else if (snapshot.running.length > 0) {
-    const states = [...new Set(snapshot.running.map((item) => item.state).filter(Boolean))];
-    const stateText = states.length > 0 ? states.map(capitalize).join(", ") : "Running";
     rows.push({
       kind: "line",
       id: "model",
@@ -966,9 +993,9 @@ function buildStatusView(snapshot) {
       dot: "success",
       content: {
         kind: "text",
-        text: `${stateText} · ${modelCountText(snapshot.models)}`
+        text: clip(`${modelStateText(snapshot.running)} · ${modelCountText(snapshot.models)}`, 200)
       },
-      value: snapshot.running.map((item) => item.model || "model").join(", ")
+      value: modelValue(snapshot.running)
     });
   } else {
     rows.push({
@@ -978,7 +1005,7 @@ function buildStatusView(snapshot) {
       dot: "muted",
       content: {
         kind: "text",
-        text: `Idle · ${modelCountText(snapshot.models)}`
+        text: clip(`Idle · ${modelCountText(snapshot.models)}`, 200)
       },
       value: "No model loaded",
       valueTone: "muted"
@@ -997,7 +1024,7 @@ function buildStatusView(snapshot) {
       kind: "chart",
       values: chartValues,
       max: Math.max(1, ...chartValues),
-      step: 2,
+      ...snapshot.throughput.source === "metrics" ? { step: 2 } : {},
       tone: "accent"
     };
   }

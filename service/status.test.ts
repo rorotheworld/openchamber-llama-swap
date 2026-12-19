@@ -148,3 +148,46 @@ test('shows an unreachable model row and unavailable GPU while llama-swap is dow
     valueTone: 'muted',
   });
 });
+
+test('truncates long or multi-model names to schema limits', () => {
+  const longModels = snapshot({
+    running: [
+      { model: 'qwen2.5-coder-1.5b-base-1', state: 'ready', proxy: '', ttl: null },
+      { model: 'qwen2.5-coder-3b-base-2', state: 'ready', proxy: '', ttl: null },
+      { model: 'qwen3.5-4b', state: 'ready', proxy: '', ttl: null },
+      { model: 'qwen3.5-9b', state: 'ready', proxy: '', ttl: null },
+    ],
+    models: { loaded: 4, total: 7 },
+    hardware: { gpu },
+  });
+  const multi = buildStatusView(longModels);
+  expect(() => guestStatusViewSchema.parse(multi)).not.toThrow();
+  const multiValue = (multi.rows[0] as { value?: string }).value ?? '';
+  expect(multiValue.length).toBeLessThanOrEqual(80);
+  expect(multiValue).toContain('+3 more');
+
+  const singleLong = buildStatusView(snapshot({
+    running: [{ model: 'm'.repeat(120), state: 'ready', proxy: '', ttl: null }],
+    models: { loaded: 1, total: 7 },
+    hardware: { gpu },
+  }));
+  expect(() => guestStatusViewSchema.parse(singleLong)).not.toThrow();
+  expect(((singleLong.rows[0] as { value?: string }).value ?? '').length).toBeLessThanOrEqual(80);
+});
+
+test('omits chart step for activity fallback samples', () => {
+  const view = buildStatusView(snapshot({
+    running: [{ model: 'qwen3.5-4b', state: 'ready', proxy: '', ttl: null }],
+    models: { loaded: 1, total: 7 },
+    throughput: { source: 'activity', decodeTps: 42, promptTps: 12, processing: null, deferred: null },
+    sparkline: [10, 42],
+    hardware: { gpu },
+  }));
+  expect(() => guestStatusViewSchema.parse(view)).not.toThrow();
+  expect((view.rows[1] as { content?: unknown }).content).toEqual({
+    kind: 'chart',
+    values: [10, 42],
+    max: 42,
+    tone: 'accent',
+  });
+});

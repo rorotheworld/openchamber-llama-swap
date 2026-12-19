@@ -127,9 +127,11 @@ export function applyInflightEvent(
   if (!isObject(payload)) return false;
 
   if (payload.operation === 'snapshot') {
-    if (!Array.isArray(payload.requests)) return false;
+    const rawRequests = payload.requests;
+    if (rawRequests !== undefined && !Array.isArray(rawRequests)) return false;
     const next = new Map<string, InflightRecord>();
-    for (const raw of payload.requests) {
+    const requests = Array.isArray(rawRequests) ? rawRequests : [];
+    for (const raw of requests) {
       const record = toInflightRecord(raw, nowMs, map);
       if (record) next.set(record.id, record);
     }
@@ -196,7 +198,7 @@ export function parseUpstreamMetrics(text: string): UpstreamMetrics | null {
     sawLlamacppMetric = true;
     const name = match[1];
     const value = Number(match[2]);
-    if (!Number.isFinite(value)) continue;
+    if (!Number.isFinite(value) || value < 0) continue;
 
     if (name === 'predicted_tokens_seconds') result.decodeTps = value;
     else if (name === 'prompt_tokens_seconds') result.promptTps = value;
