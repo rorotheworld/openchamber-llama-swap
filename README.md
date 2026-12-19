@@ -26,9 +26,12 @@ An OpenChamber extension for watching the local llama-swap inference service fro
 
 In OpenChamber, open **Settings -> Extensions** and add this repository folder or Git URL. Approve the local service when prompted; the service is needed for llama-swap API access and push updates.
 
-On this machine the project folder is `C:\Sources\rorotheworld\openchamber-llama-swap`:
+Install links use an encoded absolute path or repository URL:
 
-[Install llama-swap Monitor](openchamber://extensions/install?path=C%3A%2FSources%2Frorotheworld%2Fopenchamber-llama-swap)
+```text
+openchamber://extensions/install?path=<encoded-absolute-folder-path>
+openchamber://extensions/install?url=<encoded-repository-url>
+```
 
 After enabling, the llama icon opens the rail panel. The `llama-swap` Work Status section can be shown or hidden from the Work Status section chooser.
 
@@ -41,7 +44,7 @@ cmd: |
   ${llamaServer} --port ${PORT} --metrics
 ```
 
-Restart llama-swap after editing the config. On the development machine this was applied to all seven models.
+Restart llama-swap after editing the config so the updated model commands take effect.
 
 Data comes from llama-swap's local HTTP API:
 
@@ -58,11 +61,11 @@ Data comes from llama-swap's local HTTP API:
 - When no model is running, repeated polling stops. The persistent SSE stream remains open; `modelStatus` and `activity` events wake a refresh, and `modelStatus` changes start or stop the active poll timer.
 - The panel does not poll: it fetches `/snapshot` once and renders `snapshot` service events afterward.
 - Work Status uses `statusSection.source` with a 5-second interval while visible; `GET /status` reads the cached snapshot and does not call llama-swap.
-- Deferred monitor state (`waitingForModel` names such as `d3dkmt`) is shown as `GPU monitor paused until a model loads`, not as a queued request.
+- Deferred monitor state (`waitingForModel` names, such as a GPU performance monitor) is shown as `GPU monitor paused until a model loads`, not as a queued request.
 
 ## Development
 
-```powershell
+```sh
 bun install
 bun test
 bun run build

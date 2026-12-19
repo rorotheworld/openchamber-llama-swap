@@ -29,7 +29,7 @@ test('formats unknown model totals and GPU tiles with fan', () => {
   expect(formatModelCount({ loaded: 1, total: null })).toBe('Models 1/?');
   expect(formatModelCount({ loaded: 1, total: 7 })).toBe('Models 1/7');
   const tiles = hardwareTileValues({
-    gpu: { name: 'AMD Radeon RX 6700 XT', utilPercent: 15, memUsedBytes: 5 * 1024 ** 3, memTotalBytes: 10 * 1024 ** 3, tempC: 45, fanPercent: 25 },
+    gpu: { name: 'Example GPU', utilPercent: 15, memUsedBytes: 5 * 1024 ** 3, memTotalBytes: 10 * 1024 ** 3, tempC: 45, fanPercent: 25 },
   });
   expect(tiles?.gpu).toBe('15.0%');
   expect(tiles?.fan).toBe('25%');

@@ -4,11 +4,11 @@ import type { InflightRecord } from '../shared/snapshot';
 
 test('summarizeActivity maps newest-first records, totals, sparkline and fallback', () => {
   const payload = { data: [
-    { id: 2, timestamp: '2026-12-18T09:00:00Z', model: 'qwen3.5-4b', task: 'chat',
+    { id: 2, timestamp: '2026-12-18T09:00:00Z', model: 'test-model', task: 'chat',
       req_path: '/v1/chat/completions', resp_status_code: 200, duration_ms: 2000,
       tokens: { input_tokens: 100, output_tokens: 20, cache_tokens: 5,
         prompt_per_second: 1000, tokens_per_second: 80 } },
-    { id: 1, timestamp: '2026-12-18T08:59:00Z', model: 'qwen3.5-4b', task: 'chat',
+    { id: 1, timestamp: '2026-12-18T08:59:00Z', model: 'test-model', task: 'chat',
       req_path: '/v1/chat/completions', resp_status_code: 200, duration_ms: 1200,
       tokens: { input_tokens: 50, output_tokens: 10, cache_tokens: 0,
         prompt_per_second: 900, tokens_per_second: 50 } },
@@ -129,8 +129,8 @@ test('combineMetrics sums co-resident models and ignores nulls', () => {
 
 test('reducePerformance takes latest series values and preserves waiting monitor names', () => {
   const payload = {
-    waitingForModel: ['d3dkmt', 'sysmon'],
-    devices: [{ id: 'pci:0', kind: 'gpu', name: 'AMD Radeon RX 6700 XT' }],
+    waitingForModel: ['gpu-monitor', 'sys-monitor'],
+    devices: [{ id: 'pci:0', kind: 'gpu', name: 'Example GPU' }],
     series: [
       { device: 'system', metric: 'mem.used', v: [1, 2048] },
       { device: 'system', metric: 'mem.total', v: [1, 4096] },
@@ -144,10 +144,10 @@ test('reducePerformance takes latest series values and preserves waiting monitor
     ],
   };
   expect(reducePerformance(payload)).toEqual({
-    waitingForModel: ['d3dkmt', 'sysmon'],
+    waitingForModel: ['gpu-monitor', 'sys-monitor'],
     hardware: {
       gpu: {
-        name: 'AMD Radeon RX 6700 XT',
+        name: 'Example GPU',
         utilPercent: 15, memUsedBytes: 200, memTotalBytes: 600, tempC: 45, fanPercent: 25,
       },
     },

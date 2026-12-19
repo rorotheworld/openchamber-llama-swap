@@ -23,7 +23,7 @@ function snapshot(overrides: Partial<Snapshot> = {}): Snapshot {
 }
 
 const gpu = {
-  name: 'AMD Radeon RX 6700 XT',
+  name: 'Example GPU',
   utilPercent: 5.8,
   memUsedBytes: 6.8 * 1024 ** 3,
   memTotalBytes: 12 * 1024 ** 3,
@@ -33,7 +33,7 @@ const gpu = {
 
 test('builds schema-valid rows for a loaded model with live throughput and GPU data', () => {
   const view = buildStatusView(snapshot({
-    running: [{ model: 'qwen3.5-4b', state: 'ready', proxy: 'http://localhost:5805', ttl: 600 }],
+    running: [{ model: 'test-model', state: 'ready', proxy: 'http://model-a.test:9001', ttl: 600 }],
     models: { loaded: 1, total: 7 },
     throughput: { source: 'metrics', decodeTps: 42, promptTps: 12, processing: 0, deferred: 0 },
     sparkline: [0, 20, 42],
@@ -48,7 +48,7 @@ test('builds schema-valid rows for a loaded model with live throughput and GPU d
       label: 'Model',
       dot: 'success',
       content: { kind: 'text', text: 'Ready · 1 of 7 loaded' },
-      value: 'qwen3.5-4b',
+      value: 'test-model',
     },
     {
       kind: 'line',
@@ -69,9 +69,9 @@ test('builds schema-valid rows for a loaded model with live throughput and GPU d
 
 test('adds a Requests row with only non-zero chips', () => {
   const view = buildStatusView(snapshot({
-    running: [{ model: 'qwen3.5-4b', state: 'ready', proxy: '', ttl: null }],
+    running: [{ model: 'test-model', state: 'ready', proxy: '', ttl: null }],
     models: { loaded: 1, total: 7 },
-    inflight: [{ id: 'req-1', model: 'qwen3.5-4b', method: 'POST', path: '/v1/chat', elapsedMs: 100, respBytes: 5 }],
+    inflight: [{ id: 'req-1', model: 'test-model', method: 'POST', path: '/v1/chat', elapsedMs: 100, respBytes: 5 }],
     throughput: { source: 'metrics', decodeTps: 42, promptTps: 12, processing: 1, deferred: 2 },
     hardware: { gpu },
   }));
@@ -94,7 +94,7 @@ test('adds a Requests row with only non-zero chips', () => {
 
 test('shows idle and paused states when no model is loaded', () => {
   const view = buildStatusView(snapshot({
-    waitingForModel: ['d3dkmt'],
+    waitingForModel: ['gpu-monitor'],
     throughput: { source: 'activity', decodeTps: 3.7, promptTps: 20, processing: null, deferred: null },
     hardware: { gpu },
   }));
@@ -152,10 +152,10 @@ test('shows an unreachable model row and unavailable GPU while llama-swap is dow
 test('truncates long or multi-model names to schema limits', () => {
   const longModels = snapshot({
     running: [
-      { model: 'qwen2.5-coder-1.5b-base-1', state: 'ready', proxy: '', ttl: null },
-      { model: 'qwen2.5-coder-3b-base-2', state: 'ready', proxy: '', ttl: null },
-      { model: 'qwen3.5-4b', state: 'ready', proxy: '', ttl: null },
-      { model: 'qwen3.5-9b', state: 'ready', proxy: '', ttl: null },
+      { model: 'long-model-alpha-1', state: 'ready', proxy: '', ttl: null },
+      { model: 'long-model-beta-2', state: 'ready', proxy: '', ttl: null },
+      { model: 'test-model', state: 'ready', proxy: '', ttl: null },
+      { model: 'test-model-2', state: 'ready', proxy: '', ttl: null },
     ],
     models: { loaded: 4, total: 7 },
     hardware: { gpu },
@@ -177,7 +177,7 @@ test('truncates long or multi-model names to schema limits', () => {
 
 test('omits chart step for activity fallback samples', () => {
   const view = buildStatusView(snapshot({
-    running: [{ model: 'qwen3.5-4b', state: 'ready', proxy: '', ttl: null }],
+    running: [{ model: 'test-model', state: 'ready', proxy: '', ttl: null }],
     models: { loaded: 1, total: 7 },
     throughput: { source: 'activity', decodeTps: 42, promptTps: 12, processing: null, deferred: null },
     sparkline: [10, 42],

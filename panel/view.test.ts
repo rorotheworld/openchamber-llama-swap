@@ -95,18 +95,18 @@ test('malformed JSON shapes are rejected as snapshot values', () => {
 });
 
 test('snapshot guard accepts gpu-only hardware shape', () => {
-  const gpu = { name: 'AMD Radeon RX 6700 XT', utilPercent: 1, memUsedBytes: 2, memTotalBytes: 3, tempC: 4, fanPercent: 5 };
+  const gpu = { name: 'Example GPU', utilPercent: 1, memUsedBytes: 2, memTotalBytes: 3, tempC: 4, fanPercent: 5 };
   expect(isSnapshotValue({ ...snapshotAt(1), hardware: { gpu } })).toBe(true);
   expect(isSnapshotValue({ ...snapshotAt(1), hardware: { gpu: null } })).toBe(true);
   expect(isSnapshotValue({ ...snapshotAt(1), hardware: { gpu: { ...gpu, name: null } } })).toBe(true);
   expect(isSnapshotValue({ ...snapshotAt(1), hardware: { gpu: { utilPercent: 1 } } })).toBe(false);
-  expect(isSnapshotValue({ ...snapshotAt(1), waitingForModel: ['d3dkmt'] })).toBe(true);
+  expect(isSnapshotValue({ ...snapshotAt(1), waitingForModel: ['gpu-monitor'] })).toBe(true);
   expect(isSnapshotValue({ ...snapshotAt(1), waitingForModel: [1] })).toBe(false);
 });
 
 test('GPU card state pauses cached readings while a monitor waits for a model', () => {
   const gpu = { name: null, utilPercent: 1, memUsedBytes: 2, memTotalBytes: 3, tempC: 4, fanPercent: 5 };
-  expect(gpuCardState({ waitingForModel: ['d3dkmt'], hardware: { gpu } })).toBe('paused');
+  expect(gpuCardState({ waitingForModel: ['gpu-monitor'], hardware: { gpu } })).toBe('paused');
   expect(gpuCardState({ waitingForModel: [], hardware: { gpu } })).toBe('live');
   expect(gpuCardState({ waitingForModel: [], hardware: { gpu: null } })).toBe('unavailable');
   expect(gpuCardState({ waitingForModel: [], hardware: null })).toBe('unavailable');
