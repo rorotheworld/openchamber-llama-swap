@@ -47,7 +47,7 @@ test('builds schema-valid rows for a loaded model with live throughput and GPU d
       id: 'model',
       label: 'Model',
       dot: 'success',
-      content: { kind: 'text', text: 'Ready · 1 of 7 loaded' },
+      content: { kind: 'text', text: 'Ready · 1/7' },
       value: 'test-model',
     },
     {
@@ -106,7 +106,7 @@ test('shows idle and paused states when no model is loaded', () => {
       id: 'model',
       label: 'Model',
       dot: 'muted',
-      content: { kind: 'text', text: 'Idle · 0 of 7 loaded' },
+      content: { kind: 'text', text: 'Idle · 0/7' },
       value: 'No model loaded',
       valueTone: 'muted',
     },

@@ -930,7 +930,7 @@ function modelValue(running) {
 }
 function modelCountText(models) {
   const total = models.total === null ? "?" : String(models.total);
-  return `${models.loaded} of ${total} loaded`;
+  return `${models.loaded}/${total}`;
 }
 function rateValue(value) {
   if (value === null || !Number.isFinite(value))

@@ -26,8 +26,9 @@ function modelValue(running: Snapshot['running']): string {
 }
 
 function modelCountText(models: Snapshot['models']): string {
+  // Compact "loaded/total" keeps the Work Status row readable at narrow widths.
   const total = models.total === null ? '?' : String(models.total);
-  return `${models.loaded} of ${total} loaded`;
+  return `${models.loaded}/${total}`;
 }
 
 function rateValue(value: number | null): string {
