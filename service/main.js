@@ -954,7 +954,8 @@ function gpuRow(snapshot) {
       id: "gpu",
       label: "GPU",
       dot: "warning",
-      content: { kind: "text", text: "Paused until a model loads", tone: "warning" },
+      content: { kind: "text", text: "Paused until loaded", tone: "warning" },
+      tooltip: "GPU monitor paused until a model loads",
       value: "-",
       valueTone: "muted"
     };
