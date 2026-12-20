@@ -1,30 +1,36 @@
 # llama-swap Monitor
 
-An OpenChamber extension for watching the local llama-swap inference service from the panel rail and Work Status panel. It is monitoring-only: there are no load, unload, restart, or configuration controls.
+An OpenChamber extension that monitors a local llama-swap inference service. The rail panel shows the loaded model, live throughput, GPU use, and recent requests. A Work Status section shows a summary beside the chat. The extension is monitoring-only: it has no load, unload, restart, or configuration controls.
+
+## Preview
+
+![llama-swap Monitor rail panel](media/panel_preview.webp)
+
+![llama-swap Work Status section](media/work_status_preview.webp)
 
 ## Features
 
-- **Single rail panel** with a calm, theme-aware layout:
-  - header and hero status for the loaded model or idle state
-  - compact live strip for in-flight requests, or `Nothing in flight`
-  - throughput card with source pill, live decode rate, prompt rate, live sample chart, processing/deferred counts, and token totals
-  - GPU card with device name, utilization, VRAM bar, temperature, fan, and a clear `GPU monitor paused` state
-  - recent requests list with status pills and full request details at narrow widths
-- **Live throughput samples** from llama-server metrics, plotted on a zero-based scale. The chart is flat at zero while a loaded model is idle and clears when no model is loaded.
-- **Adaptive idle polling**: background requests to llama-swap run only while a model is running. A persistent SSE connection handles wake-ups, so no model means no repeated API polling.
-- **Work Status section** drawn by OpenChamber from `GET /status`, showing Model, Throughput, GPU, and an optional Requests row when activity is non-zero.
-- **Local-only service**: loopback binding on `127.0.0.1`, bearer authentication on every route, no `exec` or socket permissions.
+- **Rail panel**: one theme-aware panel with:
+  - a header and status block for the loaded model or idle state
+  - a strip for in-flight requests, or `Nothing in flight`
+  - a throughput card with a source pill, live decode rate, prompt rate, live sample chart, processing/deferred counts, and token totals
+  - a GPU card with device name, utilization, VRAM bar, temperature, fan, and a `GPU monitor paused` state
+  - a recent requests list with status pills and full request details at narrow widths
+- **Live throughput chart**: samples come from llama-server metrics and use a zero-based scale. The chart stays flat at zero while a loaded model is idle, and it clears when no model is loaded.
+- **Idle-aware polling**: background requests to llama-swap run only while a model is running. A persistent SSE connection handles wake-ups, so no model means no repeated API polling.
+- **Work Status section**: OpenChamber draws it from `GET /status`. It shows Model, Throughput, and GPU, plus a Requests row when activity is non-zero.
+- **Local-only service**: the service binds to `127.0.0.1`, requires bearer authentication on every route, and declares no `exec` or socket permissions.
 
 ## Requirements
 
 - OpenChamber `>=2.10.2` (extension `apiVersion: 1`, `@openchamber/sdk` `2.10.2`).
 - llama-swap reachable at `http://127.0.0.1:8080`.
-- llama-server started with `--metrics` for live throughput gauges. Without metrics, throughput falls back to the last completed request from activity and the chart uses recent-request decode values.
+- llama-server started with `--metrics` for live throughput gauges. Without metrics, throughput uses the last completed request from activity, and the chart uses recent-request decode values.
 - Bun for building and testing.
 
 ## Install
 
-In OpenChamber, open **Settings -> Extensions** and add `https://github.com/rorotheworld/openchamber-llama-swap`, or use the install link below. Approve the local service when prompted; the service is needed for llama-swap API access and push updates.
+In OpenChamber, open **Settings -> Extensions** and add `https://github.com/rorotheworld/openchamber-llama-swap`, or use the install link below. Approve the local service when prompted. The service is needed for llama-swap API access and push updates.
 
 [Install llama-swap Monitor](openchamber://extensions/install?url=https%3A%2F%2Fgithub.com%2Frorotheworld%2Fopenchamber-llama-swap)
 
@@ -41,7 +47,7 @@ cmd: |
 
 Restart llama-swap after editing the config so the updated model commands take effect.
 
-Data comes from llama-swap's local HTTP API:
+The extension reads data from llama-swap's local HTTP API:
 
 - `GET /api/version`, `GET /running`, `GET /v1/models`
 - `GET /api/metrics/activity?limit=25`
@@ -52,10 +58,10 @@ Data comes from llama-swap's local HTTP API:
 ## Polling and live behavior
 
 - The service performs one initial refresh when it starts.
-- While at least one model is running it polls every 2 seconds (hardware every 10 seconds).
-- When no model is running, repeated polling stops. The persistent SSE stream remains open; `modelStatus` and `activity` events wake a refresh, and `modelStatus` changes start or stop the active poll timer.
-- The panel does not poll: it fetches `/snapshot` once and renders `snapshot` service events afterward.
-- Work Status uses `statusSection.source` with a 5-second interval while visible; `GET /status` reads the cached snapshot and does not call llama-swap.
+- While at least one model is running, the service polls every 2 seconds. It polls hardware every 10 seconds.
+- When no model is running, repeated polling stops. The persistent SSE stream remains open. `modelStatus` and `activity` events wake a refresh, and `modelStatus` changes start or stop the active poll timer.
+- The panel does not poll. It fetches `/snapshot` once, then renders `snapshot` service events.
+- Work Status uses `statusSection.source` with a 5-second interval while visible. `GET /status` reads the cached snapshot and does not call llama-swap.
 - Deferred monitor state (`waitingForModel` names, such as a GPU performance monitor) is shown as `GPU monitor paused until a model loads`, not as a queued request.
 
 ## Development
@@ -67,26 +73,27 @@ bun run build
 bun run check
 ```
 
-- `bun run build` bundles `panel/main.js` and `service/main.js`; both built files are committed and must be rebuilt after source changes.
+- `bun run build` bundles `panel/main.js` and `service/main.js`. Both built files are committed, so rebuild them after source changes.
 - `bun run check` runs tests and `openchamber-guest-check`.
 - Commit built bundles with their source changes. Keep `node_modules/` out of Git.
 
 ## Project layout
 
-- `package.json`: manifest (`panel`, `statusSection`, `service`), SDK dependency, scripts.
-- `shared/snapshot.ts`: panel/service snapshot contract.
-- `shared/format.ts`: shared byte-pair formatting.
+- `package.json`: extension manifest (`panel`, `statusSection`, `service`), SDK dependency, and scripts.
+- `shared/snapshot.ts`: snapshot contract shared by the panel and service.
+- `shared/format.ts`: shared formatter that prints two byte values in the same unit.
 - `service/main.ts`: service entry point.
-- `service/monitor.ts`: polling, SSE handling, adaptive refresh, snapshot publication.
+- `service/monitor.ts`: polling, SSE handling, adaptive refresh, and snapshot publication.
 - `service/server.ts`: authenticated loopback routes: `/health`, `/snapshot`, `/status`.
-- `service/status.ts`: Work Status rows from the cached snapshot.
-- `service/derive.ts`: pure activity, performance, metrics, and inflight parsers.
-- `panel/index.html`, `panel/main.ts`, `panel/view.ts`, `panel/format.ts`: rail panel and rendering helpers.
+- `service/status.ts`: Work Status rows built from the cached snapshot.
+- `service/derive.ts`: pure parsers for activity, performance, metrics, and in-flight data.
+- `panel/index.html`, `panel/main.ts`, `panel/view.ts`, `panel/format.ts`: rail panel markup and rendering helpers.
+- `media/`: preview images used in this README.
 
 ## Limits
 
 - Monitoring only; no model or service controls.
 - llama-swap base URL is fixed to `http://127.0.0.1:8080`.
-- CPU and RAM are delegated to the OpenChamber Resource Monitor extension; this extension's hardware card is GPU-only.
+- The extension delegates CPU and RAM to the OpenChamber Resource Monitor extension. Its hardware card shows only the GPU.
 - One extension per repository; the manifest is at the repository root.
 - VS Code does not load OpenChamber extensions.
