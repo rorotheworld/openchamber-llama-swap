@@ -194,15 +194,11 @@ test('omits chart step for activity fallback samples', () => {
   });
 });
 
-// The GPU row appends the combined weight file size when known, within the 32 character row budget.
-test('GPU row includes weights text within the width budget', () => {
+// The Work Status GPU row never carries the weights text: it clipped at the panel edge
+// with no ellipsis. The weights size stays on the rail panel chip only.
+test('GPU row ignores weightsBytes and keeps its compact value', () => {
   const running = [{ model: 'test-model', state: 'ready', proxy: '', ttl: null }];
   const withWeights = buildStatusView(snapshot({ running, weightsBytes: 634553856, hardware: { gpu } }));
   const gpuRow = withWeights.rows[2] as { value?: string };
-  expect(gpuRow.value).toBe('5.8% · 6.8 / 12.0 GB · 605.2 MB');
-  expect((gpuRow.value ?? '').length).toBeLessThanOrEqual(32);
-
-  const withoutWeights = buildStatusView(snapshot({ running, hardware: { gpu } }));
-  const plainRow = withoutWeights.rows[2] as { value?: string };
-  expect(plainRow.value).toBe('5.8% · 6.8 / 12.0 GB');
+  expect(gpuRow.value).toBe('5.8% · 6.8 / 12.0 GB');
 });

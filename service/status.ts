@@ -1,5 +1,5 @@
 import type { GuestStatusChip, GuestStatusView } from '@openchamber/sdk';
-import { formatBytes, formatBytesPair } from '../shared/format';
+import { formatBytesPair } from '../shared/format';
 import type { Snapshot } from '../shared/snapshot';
 
 function capitalize(value: string): string {
@@ -76,10 +76,7 @@ function gpuRow(snapshot: Snapshot): LineRow {
 
   const util = gpu.utilPercent !== null ? `${gpu.utilPercent.toFixed(1)}%` : null;
   const vram = formatBytesPair(gpu.memUsedBytes, gpu.memTotalBytes);
-  const base = util && vram !== '-' ? `${util} · ${vram}` : util ?? (vram !== '-' ? vram : '-');
-  // Append the combined weight file size when known, using the same separator as the other parts.
-  const weights = snapshot.weightsBytes !== null ? formatBytes(snapshot.weightsBytes) : null;
-  const value = weights === null ? base : base === '-' ? weights : `${base} · ${weights}`;
+  const value = util && vram !== '-' ? `${util} · ${vram}` : util ?? (vram !== '-' ? vram : '-');
   const vramPercent =
     gpu.memUsedBytes !== null && gpu.memTotalBytes !== null && gpu.memTotalBytes > 0
       ? Math.max(0, Math.min(100, (gpu.memUsedBytes / gpu.memTotalBytes) * 100))

@@ -946,22 +946,6 @@ function formatBytesPair(used, total) {
   }
   return `${usedScaled.toFixed(1)} / ${totalScaled.toFixed(1)} ${unit}`;
 }
-function formatBytes(value) {
-  if (value === null || !Number.isFinite(value) || value < 0)
-    return "-";
-  if (value < 1024)
-    return `${Math.round(value)} B`;
-  const units = ["KB", "MB", "GB", "TB"];
-  let scaled = value;
-  let unit = units[units.length - 1];
-  for (let index = 0;index < units.length; index += 1) {
-    scaled /= 1024;
-    unit = units[index];
-    if (scaled < 1024 || index === units.length - 1)
-      break;
-  }
-  return `${scaled.toFixed(1)} ${unit}`;
-}
 
 // service/status.ts
 function capitalize(value) {
@@ -1030,9 +1014,7 @@ function gpuRow(snapshot) {
   }
   const util = gpu.utilPercent !== null ? `${gpu.utilPercent.toFixed(1)}%` : null;
   const vram = formatBytesPair(gpu.memUsedBytes, gpu.memTotalBytes);
-  const base = util && vram !== "-" ? `${util} · ${vram}` : util ?? (vram !== "-" ? vram : "-");
-  const weights = snapshot.weightsBytes !== null ? formatBytes(snapshot.weightsBytes) : null;
-  const value = weights === null ? base : base === "-" ? weights : `${base} · ${weights}`;
+  const value = util && vram !== "-" ? `${util} · ${vram}` : util ?? (vram !== "-" ? vram : "-");
   const vramPercent = gpu.memUsedBytes !== null && gpu.memTotalBytes !== null && gpu.memTotalBytes > 0 ? Math.max(0, Math.min(100, gpu.memUsedBytes / gpu.memTotalBytes * 100)) : null;
   const row = {
     kind: "line",
