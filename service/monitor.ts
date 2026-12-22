@@ -1,3 +1,4 @@
+import { stat } from 'node:fs/promises';
 import type {
   InflightRecord,
   PerformanceSummary,
@@ -8,6 +9,7 @@ import type {
 import {
   applyInflightEvent,
   combineMetrics,
+  parseModelPaths,
   parseUpstreamMetrics,
   reducePerformance,
   summarizeActivity,
@@ -19,6 +21,8 @@ export type MonitorOptions = {
   fetchImpl?: typeof fetch;
   pollMs?: number;
   hardwareMs?: number;
+  // Injectable file-size lookup so tests can fake fs.stat; defaults to a real stat that returns null on error.
+  statFn?: (path: string) => Promise<number | null>;
   onUpdate?: (snapshot: Snapshot) => void;
 };
 
@@ -47,6 +51,24 @@ function noneThroughput(): Throughput {
   return { source: 'none', decodeTps: null, promptTps: null, processing: null, deferred: null };
 }
 
+// Default size lookup: stat the model file and return its byte size, or null when the file cannot be read.
+async function defaultStatFn(path: string): Promise<number | null> {
+  try {
+    const info = await stat(path);
+    return info.size;
+  } catch {
+    return null;
+  }
+}
+
+// Pull the cmd string of each running model out of the raw /running payload.
+function parseRunningCmds(value: unknown): string[] {
+  if (!isObject(value) || !Array.isArray(value.running)) return [];
+  return value.running
+    .map((raw) => (isObject(raw) ? asString(raw.cmd) : ''))
+    .filter((cmd) => cmd !== '');
+}
+
 function emptySnapshot(now: number): Snapshot {
   return {
     ok: false,
@@ -62,6 +84,7 @@ function emptySnapshot(now: number): Snapshot {
     sparkline: [],
     hardware: null,
     recent: [],
+    weightsBytes: null,
   };
 }
 
@@ -142,6 +165,7 @@ export function createMonitor(options: MonitorOptions): Monitor {
   const baseUrl = trimBaseUrl(options.baseUrl);
   const pollMs = options.pollMs ?? 2000;
   const hardwareMs = options.hardwareMs ?? 10_000;
+  const statFn = options.statFn ?? defaultStatFn;
 
   const inflightMap = new Map<string, InflightRecord>();
   let latest = emptySnapshot(Date.now());
@@ -154,6 +178,7 @@ export function createMonitor(options: MonitorOptions): Monitor {
   let pendingHardwareRetries = 0;
   let liveSparkline: number[] = [];
   let liveModelKey = '';
+  let cachedWeightsBytes: number | null = null;
 
   let started = false;
   let stopped = false;
@@ -213,6 +238,16 @@ export function createMonitor(options: MonitorOptions): Monitor {
     publish({ ...latest, polledAt: now, inflight: toInflightViews(inflightMap, now) });
   }
 
+// Sum the on-disk sizes of the running models' weight files. Models whose file
+  // cannot be stat'ed contribute nothing; null when no size could be read at all.
+  async function computeWeightsBytes(cmds: string[]): Promise<number | null> {
+    const paths = cmds.flatMap((cmd) => parseModelPaths(cmd));
+    if (paths.length === 0) return null;
+    const sizes = await Promise.all(paths.map((path) => statFn(path)));
+    const known = sizes.filter((size): size is number => size !== null);
+    return known.length === 0 ? null : known.reduce((sum, size) => sum + size, 0);
+  }
+
   async function performRefresh(
     now: number,
     stopSignal: AbortSignal,
@@ -231,6 +266,7 @@ export function createMonitor(options: MonitorOptions): Monitor {
       inflightMap.clear();
       liveSparkline = [];
       liveModelKey = '';
+      cachedWeightsBytes = null;
       const failed: Snapshot = {
         ok: false,
         error: 'llama-swap is not reachable',
@@ -245,6 +281,7 @@ export function createMonitor(options: MonitorOptions): Monitor {
         sparkline: [],
         hardware: cachedHardware,
         recent: [],
+        weightsBytes: null,
       };
       if (!stopped && generation === refreshGeneration) return publish(failed);
       return failed;
@@ -257,6 +294,8 @@ export function createMonitor(options: MonitorOptions): Monitor {
     if (modelSetChanged) {
       liveModelKey = modelKey;
       liveSparkline = [];
+      // Weight file sizes only change when the running model set changes.
+      cachedWeightsBytes = await computeWeightsBytes(parseRunningCmds(runningR.value));
     }
     const shouldFetchHardware =
       lastHardwareAt === null ||
@@ -351,6 +390,7 @@ export function createMonitor(options: MonitorOptions): Monitor {
       sparkline,
       hardware: cachedHardware,
       recent: activity.recent,
+      weightsBytes: cachedWeightsBytes,
     };
     if (!stopped && generation === refreshGeneration) return publish(snapshot);
     return snapshot;
@@ -481,6 +521,7 @@ export function createMonitor(options: MonitorOptions): Monitor {
       refreshQueued = false;
       liveSparkline = [];
       liveModelKey = '';
+      cachedWeightsBytes = null;
       lastKnownRunning = 0;
       pendingHardwareRetries = 0;
       refreshGeneration += 1;

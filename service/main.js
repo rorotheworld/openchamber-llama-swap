@@ -231,6 +231,9 @@ var QUOTA_PROVIDER_IDLE_MS = 10 * 60000;
 // node_modules/@openchamber/sdk/dist/service-surface.js
 var SURFACE_CONTROLLERS = ["none", "agent", "user"];
 var CONTROLLERS = new Set(SURFACE_CONTROLLERS);
+// service/monitor.ts
+import { stat } from "node:fs/promises";
+
 // service/derive.ts
 function isObject(value) {
   return typeof value === "object" && value !== null;
@@ -449,6 +452,15 @@ function reducePerformance(payload) {
   const waitingForModel = Array.isArray(payload.waitingForModel) ? payload.waitingForModel.filter((item) => typeof item === "string") : [];
   return { waitingForModel, hardware: { gpu } };
 }
+function parseModelPaths(cmd) {
+  const paths = [];
+  const pattern = /--model\s+(?:"([^"]+)"|(\S+))/g;
+  let match;
+  while ((match = pattern.exec(cmd)) !== null) {
+    paths.push(match[1] ?? match[2]);
+  }
+  return paths;
+}
 
 // service/monitor.ts
 function isObject2(value) {
@@ -462,6 +474,19 @@ function trimBaseUrl(baseUrl) {
 }
 function noneThroughput() {
   return { source: "none", decodeTps: null, promptTps: null, processing: null, deferred: null };
+}
+async function defaultStatFn(path) {
+  try {
+    const info = await stat(path);
+    return info.size;
+  } catch {
+    return null;
+  }
+}
+function parseRunningCmds(value) {
+  if (!isObject2(value) || !Array.isArray(value.running))
+    return [];
+  return value.running.map((raw) => isObject2(raw) ? asString2(raw.cmd) : "").filter((cmd) => cmd !== "");
 }
 function emptySnapshot(now) {
   return {
@@ -477,7 +502,8 @@ function emptySnapshot(now) {
     totals: { input: 0, output: 0, cache: 0 },
     sparkline: [],
     hardware: null,
-    recent: []
+    recent: [],
+    weightsBytes: null
   };
 }
 function settle(promise) {
@@ -546,6 +572,7 @@ function createMonitor(options) {
   const baseUrl = trimBaseUrl(options.baseUrl);
   const pollMs = options.pollMs ?? 2000;
   const hardwareMs = options.hardwareMs ?? 1e4;
+  const statFn = options.statFn ?? defaultStatFn;
   const inflightMap = new Map;
   let latest = emptySnapshot(Date.now());
   let lastEmitted = "";
@@ -557,6 +584,7 @@ function createMonitor(options) {
   let pendingHardwareRetries = 0;
   let liveSparkline = [];
   let liveModelKey = "";
+  let cachedWeightsBytes = null;
   let started = false;
   let stopped = false;
   let pollTimer = null;
@@ -613,6 +641,14 @@ function createMonitor(options) {
     const now = Date.now();
     publish({ ...latest, polledAt: now, inflight: toInflightViews(inflightMap, now) });
   }
+  async function computeWeightsBytes(cmds) {
+    const paths = cmds.flatMap((cmd) => parseModelPaths(cmd));
+    if (paths.length === 0)
+      return null;
+    const sizes = await Promise.all(paths.map((path) => statFn(path)));
+    const known = sizes.filter((size) => size !== null);
+    return known.length === 0 ? null : known.reduce((sum, size) => sum + size, 0);
+  }
   async function performRefresh(now, stopSignal, generation) {
     const [versionR, runningR, modelsR, activityR] = await Promise.all([
       settle(fetchJson(`${baseUrl}/api/version`, stopSignal)),
@@ -626,6 +662,7 @@ function createMonitor(options) {
       inflightMap.clear();
       liveSparkline = [];
       liveModelKey = "";
+      cachedWeightsBytes = null;
       const failed = {
         ok: false,
         error: "llama-swap is not reachable",
@@ -639,7 +676,8 @@ function createMonitor(options) {
         totals: { input: 0, output: 0, cache: 0 },
         sparkline: [],
         hardware: cachedHardware,
-        recent: []
+        recent: [],
+        weightsBytes: null
       };
       if (!stopped && generation === refreshGeneration)
         return publish(failed);
@@ -652,6 +690,7 @@ function createMonitor(options) {
     if (modelSetChanged) {
       liveModelKey = modelKey;
       liveSparkline = [];
+      cachedWeightsBytes = await computeWeightsBytes(parseRunningCmds(runningR.value));
     }
     const shouldFetchHardware = lastHardwareAt === null || now - lastHardwareAt >= hardwareMs || modelSetChanged || pendingHardwareRetries > 0;
     if (shouldFetchHardware) {
@@ -726,7 +765,8 @@ function createMonitor(options) {
       totals: activity.totals,
       sparkline,
       hardware: cachedHardware,
-      recent: activity.recent
+      recent: activity.recent,
+      weightsBytes: cachedWeightsBytes
     };
     if (!stopped && generation === refreshGeneration)
       return publish(snapshot);
@@ -860,6 +900,7 @@ function createMonitor(options) {
       refreshQueued = false;
       liveSparkline = [];
       liveModelKey = "";
+      cachedWeightsBytes = null;
       lastKnownRunning = 0;
       pendingHardwareRetries = 0;
       refreshGeneration += 1;
@@ -904,6 +945,22 @@ function formatBytesPair(used, total) {
       break;
   }
   return `${usedScaled.toFixed(1)} / ${totalScaled.toFixed(1)} ${unit}`;
+}
+function formatBytes(value) {
+  if (value === null || !Number.isFinite(value) || value < 0)
+    return "-";
+  if (value < 1024)
+    return `${Math.round(value)} B`;
+  const units = ["KB", "MB", "GB", "TB"];
+  let scaled = value;
+  let unit = units[units.length - 1];
+  for (let index = 0;index < units.length; index += 1) {
+    scaled /= 1024;
+    unit = units[index];
+    if (scaled < 1024 || index === units.length - 1)
+      break;
+  }
+  return `${scaled.toFixed(1)} ${unit}`;
 }
 
 // service/status.ts
@@ -973,7 +1030,9 @@ function gpuRow(snapshot) {
   }
   const util = gpu.utilPercent !== null ? `${gpu.utilPercent.toFixed(1)}%` : null;
   const vram = formatBytesPair(gpu.memUsedBytes, gpu.memTotalBytes);
-  const value = util && vram !== "-" ? `${util} · ${vram}` : util ?? (vram !== "-" ? vram : "-");
+  const base = util && vram !== "-" ? `${util} · ${vram}` : util ?? (vram !== "-" ? vram : "-");
+  const weights = snapshot.weightsBytes !== null ? formatBytes(snapshot.weightsBytes) : null;
+  const value = weights === null ? base : base === "-" ? weights : `${base} · ${weights}`;
   const vramPercent = gpu.memUsedBytes !== null && gpu.memTotalBytes !== null && gpu.memTotalBytes > 0 ? Math.max(0, Math.min(100, gpu.memUsedBytes / gpu.memTotalBytes * 100)) : null;
   const row = {
     kind: "line",

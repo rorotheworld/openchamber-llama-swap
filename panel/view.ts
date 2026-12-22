@@ -19,6 +19,8 @@ export function isSnapshotValue(value: unknown): value is Snapshot {
   if (typeof value.ok !== 'boolean' || !isFiniteNumber(value.polledAt)) return false;
   if (value.error !== null && typeof value.error !== 'string') return false;
   if (value.version !== null && typeof value.version !== 'string') return false;
+  // weightsBytes may be missing entirely in older snapshots, so only validate it when present.
+  if (value.weightsBytes !== undefined && !isNumberOrNull(value.weightsBytes)) return false;
   if (
     !Array.isArray(value.waitingForModel) ||
     !value.waitingForModel.every((item) => typeof item === 'string')

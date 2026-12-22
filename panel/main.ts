@@ -10,6 +10,7 @@ import {
   hardwareTileValues,
   sparklineGeometry,
   statusTone,
+  weightsChipText,
 } from './format';
 import {
   gpuCardState,
@@ -224,7 +225,7 @@ const vramBar = el('div', 'bar');
 const vramBarFill = el('span');
 vramBarFill.style.width = '0%';
 vramBar.append(vramBarFill);
-vramBlock.append(vramLine, vramBar);
+vramBlock.append(vramBar, vramLine);
 gpuTop.append(gpuUtilBlock, vramBlock);
 const chips = el('div', 'chips');
 const tempChip = el('span', 'chip');
@@ -233,7 +234,11 @@ tempChip.append('Temp ', tempChipValue);
 const fanChip = el('span', 'chip');
 const fanChipValue = el('b', '', '-');
 fanChip.append('Fan ', fanChipValue);
-chips.append(tempChip, fanChip);
+// Weights chip shows the combined on-disk size of loaded model files; hidden when unknown.
+const weightsChip = el('span', 'chip');
+weightsChip.title = 'Combined size of loaded model files on disk. Not VRAM usage.';
+weightsChip.hidden = true;
+chips.append(tempChip, fanChip, weightsChip);
 hardwareBody.append(gpuTop, chips);
 hardwareCard.append(hardwareHead, hardwareEmpty, gpuPaused, hardwareBody);
 dashboard.append(hardwareCard);
@@ -361,6 +366,9 @@ function renderHardware(snapshot: Snapshot): void {
   vramBarFill.style.width = values.vramPercent !== null ? `${values.vramPercent}%` : '0%';
   tempChipValue.textContent = values.temp;
   fanChipValue.textContent = values.fan;
+  const weightsText = weightsChipText(snapshot.weightsBytes);
+  weightsChip.hidden = weightsText === null;
+  weightsChip.textContent = weightsText ?? '';
 }
 
 function renderRecent(recent: RecentRequest[]): void {

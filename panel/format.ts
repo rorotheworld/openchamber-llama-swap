@@ -1,7 +1,7 @@
-import { formatBytesPair } from '../shared/format';
+import { formatBytes, formatBytesPair } from '../shared/format';
 import type { Hardware } from '../shared/snapshot';
 
-export { formatBytesPair };
+export { formatBytes, formatBytesPair };
 
 function round1(value: number): number {
   return Math.round(value * 10) / 10;
@@ -36,19 +36,10 @@ export function hardwareTileValues(hardware: Hardware | null): HardwareTileValue
   };
 }
 
-export function formatBytes(value: number | null): string {
-  if (value === null || !Number.isFinite(value) || value < 0) return '-';
-  if (value < 1024) return `${Math.round(value)} B`;
-
-  const units = ['KB', 'MB', 'GB', 'TB'];
-  let scaled = value;
-  let unit = units[units.length - 1];
-  for (let index = 0; index < units.length; index += 1) {
-    scaled /= 1024;
-    unit = units[index];
-    if (scaled < 1024 || index === units.length - 1) break;
-  }
-  return `${scaled.toFixed(1)} ${unit}`;
+// Chip label for the combined on-disk size of the loaded model weight files, or null when unknown.
+export function weightsChipText(weightsBytes: number | null): string | null {
+  if (weightsBytes === null) return null;
+  return `Weights ${formatBytes(weightsBytes)}`;
 }
 
 export function formatDuration(ms: number | null): string {

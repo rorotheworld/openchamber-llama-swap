@@ -63,6 +63,7 @@ function snapshotAt(polledAt: number): Snapshot {
     models: { loaded: 0, total: 0 }, waitingForModel: [], inflight: [],
     throughput: { source: 'none', decodeTps: null, promptTps: null, processing: null, deferred: null },
     totals: { input: 0, output: 0, cache: 0 }, sparkline: [], hardware: null, recent: [],
+    weightsBytes: null,
   };
 }
 
@@ -110,4 +111,15 @@ test('GPU card state pauses cached readings while a monitor waits for a model', 
   expect(gpuCardState({ waitingForModel: [], hardware: { gpu } })).toBe('live');
   expect(gpuCardState({ waitingForModel: [], hardware: { gpu: null } })).toBe('unavailable');
   expect(gpuCardState({ waitingForModel: [], hardware: null })).toBe('unavailable');
+});
+
+// weightsBytes is the combined on-disk size of the running models' weight files.
+// The guard must accept a finite number, null, or a missing field (older snapshots), and reject any other type.
+test('snapshot guard accepts weightsBytes number, null or missing', () => {
+  expect(isSnapshotValue({ ...snapshotAt(1), weightsBytes: 123 })).toBe(true);
+  expect(isSnapshotValue({ ...snapshotAt(1), weightsBytes: null })).toBe(true);
+  expect(isSnapshotValue({ ...snapshotAt(1), weightsBytes: 'abc' })).toBe(false);
+  const missing = { ...snapshotAt(1) } as Record<string, unknown>;
+  delete missing.weightsBytes;
+  expect(isSnapshotValue(missing)).toBe(true);
 });

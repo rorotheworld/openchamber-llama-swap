@@ -18,6 +18,7 @@ function snapshot(overrides: Partial<Snapshot> = {}): Snapshot {
     sparkline: [],
     hardware: null,
     recent: [],
+    weightsBytes: null,
     ...overrides,
   };
 }
@@ -191,4 +192,17 @@ test('omits chart step for activity fallback samples', () => {
     max: 42,
     tone: 'accent',
   });
+});
+
+// The GPU row appends the combined weight file size when known, within the 32 character row budget.
+test('GPU row includes weights text within the width budget', () => {
+  const running = [{ model: 'test-model', state: 'ready', proxy: '', ttl: null }];
+  const withWeights = buildStatusView(snapshot({ running, weightsBytes: 634553856, hardware: { gpu } }));
+  const gpuRow = withWeights.rows[2] as { value?: string };
+  expect(gpuRow.value).toBe('5.8% · 6.8 / 12.0 GB · 605.2 MB');
+  expect((gpuRow.value ?? '').length).toBeLessThanOrEqual(32);
+
+  const withoutWeights = buildStatusView(snapshot({ running, hardware: { gpu } }));
+  const plainRow = withoutWeights.rows[2] as { value?: string };
+  expect(plainRow.value).toBe('5.8% · 6.8 / 12.0 GB');
 });

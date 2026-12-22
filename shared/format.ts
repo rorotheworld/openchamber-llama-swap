@@ -25,3 +25,19 @@ export function formatBytesPair(used: number | null, total: number | null): stri
   }
   return `${usedScaled.toFixed(1)} / ${totalScaled.toFixed(1)} ${unit}`;
 }
+
+// Format one byte value with the largest unit that keeps the number below 1024.
+export function formatBytes(value: number | null): string {
+  if (value === null || !Number.isFinite(value) || value < 0) return '-';
+  if (value < 1024) return `${Math.round(value)} B`;
+
+  const units = ['KB', 'MB', 'GB', 'TB'];
+  let scaled = value;
+  let unit = units[units.length - 1];
+  for (let index = 0; index < units.length; index += 1) {
+    scaled /= 1024;
+    unit = units[index];
+    if (scaled < 1024 || index === units.length - 1) break;
+  }
+  return `${scaled.toFixed(1)} ${unit}`;
+}

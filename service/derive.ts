@@ -289,3 +289,15 @@ export function reducePerformance(payload: unknown): PerformanceSummary | null {
 
   return { waitingForModel, hardware: { gpu } };
 }
+
+// Extract every --model file path from a /running cmd string. The path is either
+// double-quoted or a bare token, and the cmd string can span multiple lines.
+export function parseModelPaths(cmd: string): string[] {
+  const paths: string[] = [];
+  const pattern = /--model\s+(?:"([^"]+)"|(\S+))/g;
+  let match: RegExpExecArray | null;
+  while ((match = pattern.exec(cmd)) !== null) {
+    paths.push(match[1] ?? match[2]);
+  }
+  return paths;
+}

@@ -1,6 +1,6 @@
 {
   "name": "llama-swap-monitor",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Monitoring-only rail panel and Work Status section for a local llama-swap inference service: loaded models, live throughput, GPU use, and recent requests.",
   "private": true,
   "type": "module",

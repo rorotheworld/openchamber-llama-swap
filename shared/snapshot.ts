@@ -42,6 +42,8 @@ export type Snapshot = {
   sparkline: number[];
   hardware: Hardware | null;
   recent: RecentRequest[];
+  // Combined on-disk size in bytes of the running models' weight files, or null when unknown.
+  weightsBytes: number | null;
 };
 
 export type InflightRecord = {

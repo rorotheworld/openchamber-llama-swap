@@ -19,6 +19,7 @@ An OpenChamber extension that monitors a local llama-swap inference service. The
 - **Live throughput chart**: samples come from llama-server metrics and use a zero-based scale. The chart stays flat at zero while a loaded model is idle, and it clears when no model is loaded.
 - **Idle-aware polling**: background requests to llama-swap run only while a model is running. A persistent SSE connection handles wake-ups, so no model means no repeated API polling.
 - **Work Status section**: OpenChamber draws it from `GET /status`. It shows Model, Throughput, and GPU, plus a Requests row when activity is non-zero.
+- **Weights size**: exact on-disk size of loaded model weights, shown as a rail chip and in Work Status.
 - **Local-only service**: the service binds to `127.0.0.1`, requires bearer authentication on every route, and declares no `exec` or socket permissions.
 
 ## Requirements

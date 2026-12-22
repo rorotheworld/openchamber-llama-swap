@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { applyInflightEvent, combineMetrics, parseUpstreamMetrics, reducePerformance, summarizeActivity, toInflightViews } from './derive';
+import { applyInflightEvent, combineMetrics, parseModelPaths, parseUpstreamMetrics, reducePerformance, summarizeActivity, toInflightViews } from './derive';
 import type { InflightRecord } from '../shared/snapshot';
 
 test('summarizeActivity maps newest-first records, totals, sparkline and fallback', () => {
@@ -157,4 +157,19 @@ test('reducePerformance takes latest series values and preserves waiting monitor
     hardware: { gpu: null },
   });
   expect(reducePerformance({})).toBeNull();
+});
+
+// parseModelPaths pulls the --model file path out of a /running cmd string,
+// whether the path is double-quoted or a bare token, anywhere in the command.
+test('parseModelPaths extracts quoted, bare and missing --model paths', () => {
+  const multiLine = [
+    'llama-server --jinja',
+    '  --model "C:/AI/local-models/bge-m3/bge-m3-Q8_0.gguf"',
+    '  --port 8080',
+  ].join('\n');
+  expect(parseModelPaths(multiLine)).toEqual(['C:/AI/local-models/bge-m3/bge-m3-Q8_0.gguf']);
+  expect(parseModelPaths('--model C:/AI/local-models/bge-m3/bge-m3-Q8_0.gguf --port 8080')).toEqual([
+    'C:/AI/local-models/bge-m3/bge-m3-Q8_0.gguf',
+  ]);
+  expect(parseModelPaths('--port 8080')).toEqual([]);
 });

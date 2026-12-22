@@ -906,3 +906,82 @@ test('a stale refresh completing after stop and start does not stop the new poll
     monitor.stop();
   }
 });
+
+// weightsBytes sums the on-disk sizes of the running models' --model files and is
+// recomputed only when the running model set changes, the same trigger that clears the sparkline.
+test('refresh publishes weightsBytes from model file stats and recomputes on model-set change', async () => {
+  const base = 'http://swap.test';
+  let runningPayload: unknown = { running: [
+    { model: 'bge-m3', state: 'ready', proxy: '', ttl: null,
+      cmd: 'llama-server --model "C:/AI/local-models/bge-m3/bge-m3-Q8_0.gguf" --port 8080' },
+  ] };
+  const statCalls: string[] = [];
+  const statSizes: Record<string, number> = { 'C:/AI/local-models/bge-m3/bge-m3-Q8_0.gguf': 634553856 };
+  const fetchImpl = (async (input: RequestInfo | URL) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    if (url === `${base}/api/version`) return json({ version: 'v284' });
+    if (url === `${base}/running`) return json(runningPayload);
+    if (url === `${base}/v1/models`) return json({ data: [] });
+    if (url === `${base}/api/metrics/activity?limit=25`) return json({ data: [] });
+    if (url === `${base}/api/performance`) return json({ series: [], waitingForModel: [] });
+    throw new Error(`unexpected url ${url}`);
+  }) as typeof fetch;
+  const statFn = async (path: string): Promise<number | null> => {
+    statCalls.push(path);
+    return statSizes[path] ?? null;
+  };
+
+  const monitor = createMonitor({ baseUrl: base, fetchImpl, statFn });
+  const first = await monitor.refresh(1000);
+  expect(first.weightsBytes).toBe(634553856);
+  expect(statCalls).toEqual(['C:/AI/local-models/bge-m3/bge-m3-Q8_0.gguf']);
+
+  // Same model set: no new stat calls, the cached value carries over.
+  const second = await monitor.refresh(2000);
+  expect(second.weightsBytes).toBe(634553856);
+  expect(statCalls).toHaveLength(1);
+
+  // Model set changes: stats run again and the sum updates.
+  statSizes['C:/AI/local-models/bge-m3/bge-m3-Q8_0.gguf'] = 700000000;
+  statSizes['C:/AI/local-models/qwen/qwen.gguf'] = 100000000;
+  runningPayload = { running: [
+    { model: 'bge-m3', state: 'ready', proxy: '', ttl: null,
+      cmd: 'llama-server --model "C:/AI/local-models/bge-m3/bge-m3-Q8_0.gguf" --port 8080' },
+    { model: 'qwen', state: 'ready', proxy: '', ttl: null,
+      cmd: 'llama-server --model C:/AI/local-models/qwen/qwen.gguf --port 8081' },
+  ] };
+  const third = await monitor.refresh(3000);
+  expect(third.weightsBytes).toBe(800000000);
+  expect(statCalls).toHaveLength(3);
+});
+
+// weightsBytes stays null when no model runs, when no cmd carries a --model path,
+// or when every file stat fails.
+test('weightsBytes is null when nothing can be sized', async () => {
+  const base = 'http://swap.test';
+  let runningPayload: unknown = { running: [] };
+  const fetchImpl = (async (input: RequestInfo | URL) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    if (url === `${base}/api/version`) return json({ version: 'v284' });
+    if (url === `${base}/running`) return json(runningPayload);
+    if (url === `${base}/v1/models`) return json({ data: [] });
+    if (url === `${base}/api/metrics/activity?limit=25`) return json({ data: [] });
+    if (url === `${base}/api/performance`) return json({ series: [], waitingForModel: [] });
+    throw new Error(`unexpected url ${url}`);
+  }) as typeof fetch;
+  const statFn = async (): Promise<number | null> => null;
+
+  const monitor = createMonitor({ baseUrl: base, fetchImpl, statFn });
+  expect((await monitor.refresh(1000)).weightsBytes).toBeNull();
+
+  runningPayload = { running: [
+    { model: 'test-model', state: 'ready', proxy: '', ttl: null, cmd: 'llama-server --port 8080' },
+  ] };
+  expect((await monitor.refresh(2000)).weightsBytes).toBeNull();
+
+  runningPayload = { running: [
+    { model: 'other-model', state: 'ready', proxy: '', ttl: null,
+      cmd: 'llama-server --model "C:/AI/local-models/missing.gguf" --port 8080' },
+  ] };
+  expect((await monitor.refresh(3000)).weightsBytes).toBeNull();
+});

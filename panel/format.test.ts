@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { formatBytes, formatBytesPair, formatDuration, formatModelCount, formatRate, formatRateParts, hardwareTileValues, serviceErrorCopy, sparklineGeometry, sparklinePoints, statusTone } from './format';
+import { formatBytes, formatBytesPair, formatDuration, formatModelCount, formatRate, formatRateParts, hardwareTileValues, serviceErrorCopy, sparklineGeometry, sparklinePoints, statusTone, weightsChipText } from './format';
 
 test('formats bytes, durations and rates', () => {
   expect(formatBytes(null)).toBe('-');
@@ -57,4 +57,11 @@ test('formats rate parts, compact byte pairs, status tones and chart geometry', 
   expect(geometry.area).toBe('M0,20 L0,20 L100,0 L100,20 Z');
   expect(sparklineGeometry([], 100, 20)).toEqual({ line: '', area: '', end: null });
   expect(sparklineGeometry([5], 100, 20).end).toEqual({ x: 50, y: 0 });
+});
+
+// weightsChipText labels the combined on-disk size of the loaded model weight files,
+// or returns null when the size is unknown so the chip can hide.
+test('weightsChipText formats the weights chip label or hides it', () => {
+  expect(weightsChipText(634553856)).toBe('Weights 605.2 MB');
+  expect(weightsChipText(null)).toBeNull();
 });
